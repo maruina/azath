@@ -374,7 +374,7 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 	)
 
 	// Build inline keyboard JSON.
-	keyboard := map[string]interface{}{
+	keyboard := map[string]any{
 		"inline_keyboard": [][]map[string]string{
 			{
 				{
@@ -389,7 +389,7 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 		},
 	}
 
-	params := map[string]interface{}{
+	params := map[string]any{
 		"chat_id":      g.cfg.chatID,
 		"text":         text,
 		"reply_markup": keyboard,
@@ -684,8 +684,7 @@ func (g *TelegramGate) decodeCallbackData(encoded string) (callbackData, error) 
 }
 
 func telegramTransportError(operation string, err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
 	}
 	// deliberate: omit arbitrary transport text because it can contain credential-bearing URLs.
