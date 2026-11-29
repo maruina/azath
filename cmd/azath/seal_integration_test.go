@@ -171,7 +171,10 @@ func TestSealCmd_LargePlaintext_Rejected(t *testing.T) {
 	err := runSeal(t.Context(), cfgPath, nil, "", false, true)
 
 	// Wait for writer to finish (it may fail if pipe is closed early).
-	<-errCh
+	// The writer error is irrelevant here; the assertion below checks runSeal.
+	if werr := <-errCh; werr != nil {
+		t.Logf("background writer failed: %v", werr)
+	}
 
 	if err == nil {
 		t.Fatal("expected error for large plaintext, got nil")
