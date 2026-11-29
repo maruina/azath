@@ -181,7 +181,10 @@ func TestServeCmd_DevModeBootAndShutdown(t *testing.T) {
 		select {
 		case <-pollCtx.Done():
 			cancel() // stop runServe
-			<-errCh  // drain to avoid goroutine leak
+			// Drain to avoid a goroutine leak; the error is irrelevant on this fatal path.
+			if derr := <-errCh; derr != nil {
+				t.Logf("runServe returned: %v", derr)
+			}
 			t.Fatal("gRPC listener did not become available within 5s")
 		case <-time.After(10 * time.Millisecond):
 		}
