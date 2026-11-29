@@ -43,8 +43,7 @@ func (OPResolver) Resolve(ctx context.Context, ref string) ([]byte, error) {
 		crypto.Zero(out)
 		// Strip *exec.ExitError.Stderr — op writes diagnostic messages to stderr
 		// that may include vault/item names. Return only the exit code.
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return nil, fmt.Errorf("resolving secret: op read exited %d", exitErr.ExitCode())
 		}
 		return nil, fmt.Errorf("resolving secret: op read failed: %w", err)
