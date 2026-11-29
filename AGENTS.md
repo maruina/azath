@@ -105,6 +105,7 @@ internal/
 - `deploy/` contains deployment examples and installer scripts. `cmd/azath/synology_script_test.go` reads the shipped Synology helper to test per-share failure handling; preserve that coverage when changing the script.
 - Installer validation: run `docker run --rm -e AZATH_INSTALL_TEST_CONTAINER=1 -v "$PWD:/src:ro" -w /src debian:13-slim dash deploy/scripts/install_test.sh`, then the equivalent `busybox:1.37` command with `sh`; run `sh -n` and `shellcheck --shell=sh` for both installer scripts.
 - Release validation: run `goreleaser check` and `goreleaser release --snapshot --clean`; assert stable archives contain only `azath` and `deploy/systemd/azath.service` and that checksums name both archives.
+- Releases are automatic: pushing to `main` runs semantic-release, and a merge containing `feat`, `fix`, `perf`, `revert`, or breaking commits publishes a tagged GoReleaser release. Never tag releases by hand. See `docs/releasing.md`.
 - Before public rollout, audit history with Gitleaks, verify public assets through unauthenticated latest and pinned URLs, smoke-test Debian 13 and DSM 7, and upgrade redundant Debian servers one at a time with `/readyz` between them.
 - `systemd-analyze verify` and `caddy validate` validate systemd/Caddy files when tools are available.
 
