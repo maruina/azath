@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"github.com/maruina/azath/internal/crypto"
 )
@@ -661,7 +661,8 @@ func (g *TelegramGate) decodeCallbackData(encoded string) (callbackData, error) 
 	if err != nil || len(raw) != 41 {
 		return data, errors.New("invalid callback")
 	}
-	id, _ := uuid.FromBytes(raw[:16])
+	var id uuid.UUID
+	copy(id[:], raw[:16])
 	data.DeviceUUID = id.String()
 	_, _ = binary.Decode(raw[16:24], binary.BigEndian, &data.Timestamp)
 	switch raw[24] {

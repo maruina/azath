@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/google/uuid"
+	"uuid"
+
 	"github.com/maruina/azath/internal/config"
 	"github.com/maruina/azath/internal/fsutil"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 func newConfigNewDeviceCmd() *cobra.Command {

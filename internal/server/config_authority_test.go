@@ -5,7 +5,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/google/uuid"
+	"uuid"
+
 	kms "github.com/siderolabs/kms-client/api/kms"
 
 	"github.com/maruina/azath/internal/crypto"
@@ -30,7 +31,7 @@ func TestConfigRenamePreservesExistingBlob(t *testing.T) {
 	t.Parallel()
 	m := newTestMetrics(t)
 	mgr := newLoadedManager(t, testKey(), m)
-	id := uuid.NewString()
+	id := uuid.New().String()
 	plaintext := []byte("config-only device key")
 	defer crypto.Zero(plaintext)
 	first := server.New(mgr, m, server.WithDevices(map[string]server.DeviceInfo{id: {Name: "old-name", UUID: id}}))

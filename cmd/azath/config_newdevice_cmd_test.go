@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
+	"uuid"
+
 	"github.com/maruina/azath/internal/config"
 	"github.com/maruina/azath/internal/testutil"
 )
