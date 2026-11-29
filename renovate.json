@@ -10,7 +10,7 @@
   "labels": ["dependencies"],
   "rebaseWhen": "conflicted",
   "rangeStrategy": "bump",
-  "minimumReleaseAgeBehaviour": "creation-date-not-required",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
   "vulnerabilityAlerts": {
     "enabled": true
   },
