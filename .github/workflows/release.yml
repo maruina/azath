@@ -1,20 +1,25 @@
 name: Release
 
-# Tag-driven release: push a tag starting with "v" and goreleaser builds the
-# artifacts and publishes the GitHub release. No manual goreleaser invocation
-# needed.
+# Merge-driven release: every push to main runs semantic-release, which
+# analyzes conventional commits since the last release. A merge containing at
+# least one feat, fix, perf, revert, or breaking commit publishes a release;
+# chore, ci, docs, test, and style merges release nothing.
 #
-#   git tag v0.1.0
-#   git push origin v0.1.0
+# The v0.0.0 baseline tag starts the version sequence. Release tags are
+# workflow output only: a hand-pushed tag publishes nothing and only moves the
+# semantic-release baseline.
 #
-# Release uses a GitHub-hosted runner on purpose: tag pushes are deliberate and
-# infrequent, and the release job should not depend on self-hosted runner
-# availability.
+# Release uses a GitHub-hosted runner on purpose: releases are infrequent, and
+# the release job should not depend on self-hosted runner availability.
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -32,7 +37,15 @@ jobs:
           cache: true
       - name: go mod verify
         run: go mod verify
+      - name: Run semantic-release
+        id: semantic
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          semantic_version: 25.0.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Run goreleaser
+        if: steps.semantic.outputs.new_release_published == 'true'
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           version: latest
@@ -40,11 +53,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Assert published installer assets
+        if: steps.semantic.outputs.new_release_published == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           expected=$(printf '%s\n' install.sh checksums.txt azath_linux_amd64.tar.gz azath_linux_arm64.tar.gz | sort)
-          actual=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | sort)
+          actual=$(gh release view "${{ steps.semantic.outputs.new_release_git_tag }}" --json assets --jq '.assets[].name' | sort)
           if [ "$actual" != "$expected" ]; then
             printf 'unexpected release assets:\n%s\n' "$actual" >&2
             printf 'expected release assets:\n%s\n' "$expected" >&2
