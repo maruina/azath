@@ -191,12 +191,12 @@ User feedback delivered: dependency PRs produced by the hosted Renovate app.
 **Traces to:** Requirement: hosted Renovate runs from the migrated config; user request for public renovate
 **Files:** `renovate.json`, `renovate.js` (delete), `.github/workflows/renovate.yml` (delete)
 
-- [ ] Rewrite `renovate.json` with the fields, rules, and four `customManagers` listed in D4, converted mechanically from `renovate.js`.
-- [ ] Delete `renovate.js` and `.github/workflows/renovate.yml`.
-- [ ] Run `npx -y renovate@43.263.9 renovate-config-validator`; expect exit 0.
-- [ ] Run `actionlint`; expect no issues.
-- [ ] Run `grep -RIn "RENOVATE_TOKEN\|renovate.js\|renovate.yml" --exclude-dir=.git --exclude-dir=plans .`; expect no output.
-- [ ] Commit with `ci: switch to hosted Renovate app`.
+- [x] Rewrite `renovate.json` with the fields, rules, and four `customManagers` listed in D4, converted mechanically from `renovate.js`.
+- [x] Delete `renovate.js` and `.github/workflows/renovate.yml`.
+- [x] Run `npx -y renovate@43.263.9 renovate-config-validator`; expect exit 0.
+- [x] Run `actionlint`; expect no issues.
+- [x] Run `grep -RIn "RENOVATE_TOKEN\|renovate.js\|renovate.yml" --exclude-dir=.git --exclude-dir=plans .`; expect no output.
+- [x] Commit with `ci: switch to hosted Renovate app`.
 
 ### Slice 2: Autorelease
 User feedback delivered: merges of qualifying commits to `main` produce a release without any manual tag.
@@ -207,15 +207,15 @@ User feedback delivered: merges of qualifying commits to `main` produce a releas
 **Traces to:** Requirements: qualifying merges release automatically; hand-pushed tags publish nothing; decisions D1–D6
 **Files:** `.releaserc.json`, `.github/workflows/release.yml`
 
-- [ ] Create `.releaserc.json` with `branches: ["main"]`, `tagFormat: "v${version}"`, and `@semantic-release/release-notes-generator`, and configure `@semantic-release/commit-analyzer` with `parserOpts.breakingHeaderPattern` set to `^(\w*)(?:\((.*)\))?!: (.*)$` (D3). The pattern is a JSON string, so each backslash is doubled in the file.
-- [ ] Replace the `push: tags: ['v*']` trigger with `push: branches: [main]` and add a `concurrency` group `release` with `cancel-in-progress: false` (D6).
-- [ ] Add the semantic-release step with `id: semantic`, pinned per D5, with `semantic_version: 25.0.9` and `GITHUB_TOKEN`; it needs no `if:` because the job only runs on `main` pushes.
-- [ ] Gate the goreleaser and asset-assertion steps on `steps.semantic.outputs.new_release_published == 'true'`; read the tag for `gh release view` from `steps.semantic.outputs.new_release_git_tag`; add no tag fetch, no `GORELEASER_CURRENT_TAG`, and no `workflow_dispatch`.
-- [ ] Rewrite the workflow header comment for the merge-driven behavior, the `v0.0.0` baseline, and the rule that tags are workflow output only.
-- [ ] Run `actionlint`; expect no issues.
-- [ ] Run the scratch-clone check: `git init --bare /tmp/azath-release-remote.git`, `git clone . /tmp/azath-release-check`, then in the clone `git checkout main`, `git remote set-url origin file:///tmp/azath-release-remote.git`, `git push -u origin main`, `git tag v0.0.0 && git push origin v0.0.0`, copy the working-tree `.releaserc.json`, and commit it. Then: a `feat:` commit must dry-run to `v0.1.0`; `npx -y semantic-release@25.0.9 --no-ci` must create and push `v0.1.0` (check with `git -C /tmp/azath-release-remote.git tag -l`); a `ci:`-only commit must release nothing; a `feat!:` commit after `v0.1.0` must dry-run to `v1.0.0`. A bare filesystem remote fails with `ERR_INVALID_URL`, so the `file://` URL is required.
-- [ ] Run `goreleaser check`; expect the config to validate unchanged.
-- [ ] Commit with `ci: release automatically from conventional commits`.
+- [x] Create `.releaserc.json` with `branches: ["main"]`, `tagFormat: "v${version}"`, and `@semantic-release/release-notes-generator`, and configure `@semantic-release/commit-analyzer` with `parserOpts.breakingHeaderPattern` set to `^(\w*)(?:\((.*)\))?!: (.*)$` (D3). The pattern is a JSON string, so each backslash is doubled in the file.
+- [x] Replace the `push: tags: ['v*']` trigger with `push: branches: [main]` and add a `concurrency` group `release` with `cancel-in-progress: false` (D6).
+- [x] Add the semantic-release step with `id: semantic`, pinned per D5, with `semantic_version: 25.0.9` and `GITHUB_TOKEN`; it needs no `if:` because the job only runs on `main` pushes.
+- [x] Gate the goreleaser and asset-assertion steps on `steps.semantic.outputs.new_release_published == 'true'`; read the tag for `gh release view` from `steps.semantic.outputs.new_release_git_tag`; add no tag fetch, no `GORELEASER_CURRENT_TAG`, and no `workflow_dispatch`.
+- [x] Rewrite the workflow header comment for the merge-driven behavior, the `v0.0.0` baseline, and the rule that tags are workflow output only.
+- [x] Run `actionlint`; expect no issues.
+- [x] Run the scratch-clone check: `git init --bare /tmp/azath-release-remote.git`, `git clone . /tmp/azath-release-check`, then in the clone `git checkout main`, `git remote set-url origin file:///tmp/azath-release-remote.git`, `git push -u origin main`, `git tag v0.0.0 && git push origin v0.0.0`, copy the working-tree `.releaserc.json`, and commit it. Then: a `feat:` commit must dry-run to `v0.1.0`; `npx -y semantic-release@25.0.9 --no-ci` must create and push `v0.1.0` (check with `git -C /tmp/azath-release-remote.git tag -l`); a `ci:`-only commit must release nothing; a `feat!:` commit after `v0.1.0` must dry-run to `v1.0.0`. A bare filesystem remote fails with `ERR_INVALID_URL`, so the `file://` URL is required.
+- [x] Run `goreleaser check`; expect the config to validate unchanged.
+- [x] Commit with `ci: release automatically from conventional commits`.
 
 ### Task 3: Document the release flow and operator actions
 **Delivers:** `docs/releasing.md` and `AGENTS.md` describe the merge-driven release, the baseline tag, and the recovery.
@@ -223,10 +223,10 @@ User feedback delivered: merges of qualifying commits to `main` produce a releas
 **Traces to:** Requirement: documentation reflects the merge-driven release
 **Files:** `docs/releasing.md`, `AGENTS.md`
 
-- [ ] Rewrite `docs/releasing.md`: remove the `## Publish the tag` section and its `git tag` / `git push origin` commands; describe the merge-driven path (qualifying commits), the `v0.0.0` baseline and the order constraint from D1, `chore(deps)` does not release (D2), the rule that tags are workflow output only, and the failed-publish recovery from a `fix:` merge with optional `gh release delete` and `git push --delete origin`.
-- [ ] Update `AGENTS.md` release guidance with one durable statement of the automatic release behavior and the rollout watch step.
-- [ ] Run `grep -n "git tag" docs/releasing.md AGENTS.md`; expect only the `git tag v0.0.0` baseline command and no release-tag instruction.
-- [ ] Commit with `docs: document hosted Renovate and automatic releases`.
+- [x] Rewrite `docs/releasing.md`: remove the `## Publish the tag` section and its `git tag` / `git push origin` commands; describe the merge-driven path (qualifying commits), the `v0.0.0` baseline and the order constraint from D1, `chore(deps)` does not release (D2), the rule that tags are workflow output only, and the failed-publish recovery from a `fix:` merge with optional `gh release delete` and `git push --delete origin`.
+- [x] Update `AGENTS.md` release guidance with one durable statement of the automatic release behavior and the rollout watch step.
+- [x] Run `grep -n "git tag" docs/releasing.md AGENTS.md`; expect only the `git tag v0.0.0` baseline command and no release-tag instruction.
+- [x] Commit with `docs: document hosted Renovate and automatic releases`.
 
 ### Task 4: Final verification
 **Delivers:** whole-plan acceptance recorded with exact results and the post-merge validation limits named.
@@ -234,9 +234,9 @@ User feedback delivered: merges of qualifying commits to `main` produce a releas
 **Traces to:** all requirements
 **Files:** `plans/renovate-hosted-autorelease/plan.md` (evidence section only)
 
-- [ ] Re-run `npx -y renovate@43.263.9 renovate-config-validator`, `actionlint`, the scratch-clone semantic-release sequence, and `goreleaser check`; record exact results.
-- [ ] Run `git diff --check`; expect clean.
-- [ ] Review the final diff against D1–D6 and all four requirements; record acceptance per scenario and the post-merge watch steps that remain open.
+- [x] Re-run `npx -y renovate@43.263.9 renovate-config-validator`, `actionlint`, the scratch-clone semantic-release sequence, and `goreleaser check`; record exact results.
+- [x] Run `git diff --check`; expect clean.
+- [x] Review the final diff against D1–D6 and all four requirements; record acceptance per scenario and the post-merge watch steps that remain open.
 
 #### Skills loaded and used for the review fixes
 | Skill | Source | Why loaded | How used |
@@ -246,6 +246,25 @@ User feedback delivered: merges of qualifying commits to `main` produce a releas
 | learning-candidates | skill-loader | Confirmed fixes disproved planned steps | Recorded four candidates in the ledger below |
 
 The review fixes were verified by execution, not inspection: the scratch-clone semantic-release sequence produced the exact versions recorded in Task 2, npm engine metadata resolved the `semantic_version` pin, `renovate@43.263.9` exposes the `renovate-config-validator` binary, and `cycjimmy/semantic-release-action@v8` `action.yml` documents `new_release_git_tag`.
+
+## Execution evidence
+### Status
+Tasks 1–3 are implemented on this branch as three commits (`ci: switch to hosted Renovate app`, `ci: release automatically from conventional commits`, `docs: document hosted Renovate and automatic releases`), rebased on `main` after PRs #13 and #24 merged. Task 4 evidence below. No push, PR, seed tag, Renovate app installation, or secret deletion was performed yet; the rollout steps remain open as operator actions.
+
+| Check | Exact result |
+|---|---|
+| `npx -y -p renovate@43.263.9 renovate-config-validator` | Exit 0: `Config validated successfully against 1 file(s)`. The `renovate@43.263.9 renovate-config-validator` form passes the argument as a repository name and fails; the bin must run through `-p`. |
+| `actionlint` | Exit 0, no issues. |
+| `grep -RIn "RENOVATE_TOKEN\|renovate\.js\|renovate\.yml" --exclude-dir=.git --exclude-dir=plans .` | No output. |
+| `goreleaser check` | Exit 0: `1 configuration file(s) validated`. |
+| `git diff --check` | Exit 0. |
+| Scratch clone: `feat` after `v0.0.0` seed, dry run | `The next release version is 0.1.0`. |
+| Scratch clone: `npx -y semantic-release@25.0.9 --no-ci` after the `feat` commit | Exit 0; the bare remote gained tags `v0.0.0` and `v0.1.0`, proving tag creation and push. |
+| Scratch clone: `ci:`-only commit after `v0.1.0` | Exit 0: `There are no relevant changes, so no new version is released`; no new tag. |
+| Scratch clone: `feat!:` commit after `v0.1.0`, dry run | `The next release version is 1.0.0`. The control run with `parserOpts.breakingHeaderPattern` removed printed `The commit should not trigger a release`, confirming the option is load-bearing. |
+| `gofmt`/Go checks | Not applicable: the diff touches no Go code. |
+
+Acceptance review: the migrated `renovate.json` keeps the extends presets, automerge package rules, and both golangci-lint custom managers verbatim, drops the two workflow-pinning managers, and adds the `semantic_version` tracker (D4). The release workflow triggers only on pushes to `main`, runs semantic-release pinned per D5, gates goreleaser and the asset assertion on `new_release_published`, reads the assertion tag from `new_release_git_tag`, and has no tag trigger, no `workflow_dispatch`, no tag fetch, and no `GORELEASER_CURRENT_TAG` (D6). `.releaserc.json` carries only the analyzer and notes generator with the `!` breaking pattern (D3). `docs/releasing.md` states the merge-driven path, the `v0.0.0` baseline, the `chore(deps)` no-release rule, the no-hand-tagging rule, and the failed-publish recovery; `AGENTS.md` states the automatic release behavior. All four requirement scenarios pass through the checks above; the push wiring and `GITHUB_TOKEN` tag push are first exercised post-merge (documented validation limit).
 
 ## Learning candidates
 - 2026-11-22: The merge that adds a push-to-main release workflow is itself the first release event, so semantic-release runs before any baseline tag can be created. With no previous release it has no initial version and publishes `1.0.0` from the `fix` commits already in history, which is why the `v0.0.0` seed must be pushed before that merge rather than before the first `feat` merge. — evidence: scratch-clone `npx -y semantic-release@25.0.9 --dry-run` on untagged `main` printed `There is no previous release, the next release version is 1.0.0`; `plans/renovate-hosted-autorelease/plan.md` D1 and Rollout.
