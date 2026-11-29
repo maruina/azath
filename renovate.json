@@ -1,3 +1,61 @@
 {
-  "$schema": "https://docs.renovatebot.com/renovate-schema.json"
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices",
+    "default:automergeMinor",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "gitAuthor": "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+  "semanticCommits": "enabled",
+  "labels": ["dependencies"],
+  "rebaseWhen": "conflicted",
+  "rangeStrategy": "bump",
+  "minimumReleaseAgeBehaviour": "creation-date-not-required",
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "matchUpdateTypes": ["patch"],
+      "minimumReleaseAge": "7 days",
+      "automerge": true
+    },
+    {
+      "matchUpdateTypes": ["minor"],
+      "matchManagers": ["gomod"],
+      "minimumReleaseAge": "14 days",
+      "automerge": true
+    },
+    {
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "matchStrings": ["version:\\s*v?(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "depNameTemplate": "golangci/golangci-lint",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "matchStrings": [
+        "golangci/golangci-lint-action@(?<currentDigest>[a-f0-9]+)\\s*#\\s*(?<currentValue>v[^\\s]+)"
+      ],
+      "depNameTemplate": "golangci/golangci-lint-action",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/release.yml"],
+      "matchStrings": ["semantic_version:\\s*\"?(?<currentValue>[^\"\\n]+)\"?"],
+      "depNameTemplate": "semantic-release",
+      "datasourceTemplate": "npm"
+    }
+  ]
 }
