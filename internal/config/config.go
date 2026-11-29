@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // MasterKeySource identifies how the master key is sourced.

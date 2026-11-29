@@ -12,8 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
-	"gopkg.in/yaml.v3"
+	"uuid"
+
+	"go.yaml.in/yaml/v3"
 )
 
 var shareNameRegex = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_. -]{0,79}$`)

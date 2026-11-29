@@ -6,7 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/google/uuid"
+	"uuid"
+
 	kms "github.com/siderolabs/kms-client/api/kms"
 
 	"github.com/maruina/azath/internal/gate"
@@ -25,7 +26,7 @@ func TestUnsealRejectsInvalidBlobBeforeGate(t *testing.T) {
 	t.Parallel()
 	m := newTestMetrics(t)
 	mgr := newLoadedManager(t, testKey(), m)
-	id := uuid.NewString()
+	id := uuid.New().String()
 	g := &countingGate{}
 	_, client := newTestServerWithGRPC(t, mgr, m,
 		server.WithDevices(map[string]server.DeviceInfo{id: {Name: "test", UUID: id}}), server.WithGate(g))
@@ -60,7 +61,7 @@ func TestUnsealNilGateDenies(t *testing.T) {
 	t.Parallel()
 	m := newTestMetrics(t)
 	mgr := newLoadedManager(t, testKey(), m)
-	id := uuid.NewString()
+	id := uuid.New().String()
 	_, client := newTestServerWithGRPC(t, mgr, m,
 		server.WithDevices(map[string]server.DeviceInfo{id: {Name: "test", UUID: id}}))
 	plaintext := bytes.Repeat([]byte{0x71}, 47)

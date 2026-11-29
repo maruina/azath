@@ -13,7 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
+
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc/health/grpc_health_v1"
 

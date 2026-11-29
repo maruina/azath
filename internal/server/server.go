@@ -6,7 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
+
 	kms "github.com/siderolabs/kms-client/api/kms"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
