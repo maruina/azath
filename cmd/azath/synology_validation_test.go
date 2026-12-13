@@ -118,7 +118,7 @@ func TestTryUnsealDeadline(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
-	if _, err := tryUnseal(ctx, "127.0.0.1:1", e2eDeviceUUID, []byte("blob"), time.Minute, true); err == nil {
+	if _, err := tryUnseal(ctx, "127.0.0.1:1", e2eDeviceUUID, []byte("blob"), time.Minute, true, nil); err == nil {
 		t.Fatal("unreachable endpoint succeeded")
 	}
 }

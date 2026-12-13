@@ -206,7 +206,7 @@ func TestReadPlaintext_LargeStdin(t *testing.T) {
 
 func TestBuildDialOptions_InsecureDev(t *testing.T) {
 	t.Parallel()
-	opts := buildDialOptions(true)
+	opts := buildDialOptions(true, nil)
 	if len(opts) != 1 {
 		t.Errorf("expected 1 dial option for insecure-dev, got %d", len(opts))
 	}
@@ -214,7 +214,7 @@ func TestBuildDialOptions_InsecureDev(t *testing.T) {
 
 func TestBuildDialOptions_Secure(t *testing.T) {
 	t.Parallel()
-	opts := buildDialOptions(false)
+	opts := buildDialOptions(false, nil)
 	if len(opts) != 1 {
 		t.Errorf("expected 1 dial option for secure mode, got %d", len(opts))
 	}

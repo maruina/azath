@@ -78,6 +78,21 @@ func TestLoadClientConfigFromBytes_Validation(t *testing.T) {
 			yaml:    "device:\n  name: synology\n  uuid: 550e8400-e29b-41d4-a716-446655440000\nendpoints:\n  - https://azath:443\nshares:\n  - name: ../homes\n    sealed_blob: /a\n",
 			wantErr: "invalid share name or blob path",
 		},
+		{
+			name:    "tls present with empty ca_file",
+			yaml:    validClientYAML + "tls: {ca_file: \"\"}\n",
+			wantErr: "tls.ca_file is required",
+		},
+		{
+			name:    "tls present without ca_file",
+			yaml:    validClientYAML + "tls: {}\n",
+			wantErr: "tls.ca_file is required",
+		},
+		{
+			name:    "unknown key under tls",
+			yaml:    validClientYAML + "tls: {ca_file: /etc/azath/ca.pem, insecure: true}\n",
+			wantErr: "field insecure not found",
+		},
 	}
 
 	for _, tc := range cases {
@@ -89,6 +104,45 @@ func TestLoadClientConfigFromBytes_Validation(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadClientConfigFromBytes_TLSValid(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		yaml    string
+		wantTLS bool
+	}{
+		{
+			name: "tls absent",
+			yaml: validClientYAML,
+		},
+		{
+			name: "bare tls key with no value",
+			yaml: validClientYAML + "tls:\n",
+		},
+		{
+			name:    "tls with ca_file",
+			yaml:    validClientYAML + "tls: {ca_file: /etc/azath/ca.pem}\n",
+			wantTLS: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := config.LoadClientConfigFromBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("LoadClientConfigFromBytes failed: %v", err)
+			}
+			if tc.wantTLS && (cfg.TLS == nil || cfg.TLS.CAFile != "/etc/azath/ca.pem") {
+				t.Errorf("cfg.TLS = %+v, want ca_file /etc/azath/ca.pem", cfg.TLS)
+			}
+			if !tc.wantTLS && cfg.TLS != nil {
+				t.Errorf("cfg.TLS = %+v, want nil", cfg.TLS)
 			}
 		})
 	}

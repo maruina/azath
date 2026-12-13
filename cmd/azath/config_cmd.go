@@ -60,7 +60,18 @@ func newConfigValidateCmd() *cobra.Command {
 			}
 
 			// If server config loading failed, check if this is a valid client config.
-			if _, clientErr := config.LoadClientConfig(path); clientErr == nil {
+			if clientCfg, clientErr := config.LoadClientConfig(path); clientErr == nil {
+				if clientCfg.TLS != nil {
+					if _, poolErr := loadCAPool(clientCfg.TLS.CAFile); poolErr != nil {
+						if jsonOutput {
+							_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+								"valid": false,
+								"error": poolErr.Error(),
+							})
+						}
+						return fmt.Errorf("config validation failed: %w", poolErr)
+					}
+				}
 				return printValid("client")
 			}
 

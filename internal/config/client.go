@@ -30,6 +30,12 @@ type ClientConfig struct {
 	Shares    []ShareConfig      `yaml:"shares"`
 	Device    ClientDeviceConfig `yaml:"device"`
 	Endpoints []string           `yaml:"endpoints"`
+	TLS       *TLSClientConfig   `yaml:"tls,omitempty"`
+}
+
+// TLSClientConfig holds TLS settings pinned to the client configuration.
+type TLSClientConfig struct {
+	CAFile string `yaml:"ca_file"`
 }
 
 // ClientDeviceConfig holds device identity in client configuration.
@@ -85,6 +91,9 @@ func LoadClientConfigFromBytes(data []byte) (*ClientConfig, error) {
 	}
 	if len(cfg.Endpoints) == 0 {
 		return nil, errors.New("client.endpoints must contain at least one endpoint")
+	}
+	if cfg.TLS != nil && cfg.TLS.CAFile == "" {
+		return nil, errors.New("tls.ca_file is required when the tls section is present")
 	}
 
 	if decodeErr := dec.Decode(new(any)); !errors.Is(decodeErr, io.EOF) {
