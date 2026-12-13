@@ -16,6 +16,11 @@
   },
   "packageRules": [
     {
+      "description": "Update the Go toolchain (go directive, setup-go action, Docker E2E base image) in one PR: the Dockerfile pins GOTOOLCHAIN=local, so a directive bump without a matching golang image leaves main red",
+      "matchPackageNames": ["go", "golang", "actions/setup-go"],
+      "groupName": "Go version"
+    },
+    {
       "matchUpdateTypes": ["patch"],
       "minimumReleaseAge": "7 days",
       "automerge": true
@@ -56,6 +61,13 @@
       "matchStrings": ["semantic_version:\\s*\"?(?<currentValue>[^\"\\n]+)\"?"],
       "depNameTemplate": "semantic-release",
       "datasourceTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["tests/docker/Dockerfile"],
+      "matchStrings": ["FROM\\s+golang:(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\\s+AS"],
+      "depNameTemplate": "golang",
+      "datasourceTemplate": "docker"
     }
   ]
 }
