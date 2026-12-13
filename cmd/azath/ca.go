@@ -39,7 +39,7 @@ func loadCAPool(path string) (*x509.CertPool, error) {
 		found = true
 	}
 	if !found {
-		return nil, fmt.Errorf("loading CA bundle: %w", errors.New("no certificates found"))
+		return nil, errors.New("loading CA bundle: no certificates found")
 	}
 	return pool, nil
 }

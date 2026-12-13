@@ -25,7 +25,7 @@ Install on each Debian 13 server. See [install-debian.md](../install-debian.md) 
 curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | sh
 ```
 
-Pin a release by replacing `latest` with the release tag in the URL.
+To pin a binary release, set `AZATH_VERSION` to the release tag when running the installer; the variable must apply to `sh`, not `curl`.
 
 A fresh install creates the account, missing `/etc/azath` directory, and vendor unit, but never enables or starts the service. A same-identity rerun does not restart it. A different `--version` identity restarts only a service that was active before replacement. If the installer cannot determine service state, it stops before replacing the binary. If a restart fails, inspect `systemctl status azath.service --no-pager` and roll back:
 

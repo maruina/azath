@@ -203,11 +203,9 @@ func buildDialOptions(insecureDev bool, rootCAs *x509.CertPool) []grpc.DialOptio
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 		}
 	}
-	// Enforce TLS 1.3 minimum for production use.
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
-	if rootCAs != nil {
-		tlsConfig.RootCAs = rootCAs
-	}
+	// Enforce TLS 1.3 minimum for production use. A nil RootCAs keeps the
+	// system root pool.
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: rootCAs}
 	return []grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
 	}

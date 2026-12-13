@@ -73,36 +73,29 @@ func startFakeKMSServiceTLS(t *testing.T, svc kms.KMSServiceServer, leaf tls.Cer
 	return lis.Addr().String(), func() { srv.Stop() }
 }
 
+// startFakeKMSServiceWithTestCA serves svc over TLS with a certificate signed
+// by a fresh test CA and returns the target plus that CA's PEM bundle path.
+func startFakeKMSServiceWithTestCA(t *testing.T, svc kms.KMSServiceServer) (target, caBundle string, cleanup func()) {
+	t.Helper()
+	ca, caKey := generateTestCA(t, "azath-test-root")
+	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
+	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
+	target, cleanup = startFakeKMSServiceTLS(t, svc, leaf)
+	return target, writeCABundle(t, ca), cleanup
+}
+
 // writeTLSClientConfig writes a client config with a tls.ca_file section.
 func writeTLSClientConfig(t *testing.T, deviceUUID, endpoint, caFile string) string {
 	t.Helper()
 	return testutil.WriteConfig(t, fmt.Sprintf("device:\n  name: test-device\n  uuid: %s\nendpoints:\n  - %s\ntls:\n  ca_file: %s\n", deviceUUID, endpoint, caFile))
 }
 
-// testClientConfigWithTLS appends a tls.ca_file section to an existing config file.
-func testClientConfigWithTLS(t *testing.T, cfgPath, caFile string) {
-	t.Helper()
-	f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_WRONLY, 0) // #nosec G304 -- test-owned config
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = fmt.Fprintf(f, "tls:\n  ca_file: %s\n", caFile)
-	_ = f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestEndpointTargetTLSWithCAPool(t *testing.T) {
 	t.Parallel()
-	ca, caKey := generateTestCA(t, "azath-test-root")
-	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
-	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
-
-	target, cleanup := startFakeKMSServiceTLS(t, &fakeUnsealer{plaintext: []byte("test-passphrase")}, leaf)
+	target, bundle, cleanup := startFakeKMSServiceWithTestCA(t, &fakeUnsealer{plaintext: []byte("test-passphrase")})
 	defer cleanup()
 
-	pool, err := loadCAPool(writeCABundle(t, ca))
+	pool, err := loadCAPool(bundle)
 	if err != nil {
 		t.Fatalf("loadCAPool failed: %v", err)
 	}
@@ -124,11 +117,7 @@ func TestEndpointTargetTLSWithCAPool(t *testing.T) {
 
 func TestEndpointTargetTLSUnrelatedCA(t *testing.T) {
 	t.Parallel()
-	ca, caKey := generateTestCA(t, "azath-test-root")
-	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
-	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
-
-	target, cleanup := startFakeKMSServiceTLS(t, &fakeUnsealer{plaintext: []byte("test-passphrase")}, leaf)
+	target, _, cleanup := startFakeKMSServiceWithTestCA(t, &fakeUnsealer{plaintext: []byte("test-passphrase")})
 	defer cleanup()
 
 	otherCA, _ := generateTestCA(t, "unrelated-root")
@@ -154,11 +143,7 @@ func TestEndpointTargetTLSUnrelatedCA(t *testing.T) {
 
 func TestSealCmdWithPinnedTLS(t *testing.T) {
 	// Cannot use t.Parallel — manipulates os.Stdin.
-	ca, caKey := generateTestCA(t, "azath-test-root")
-	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
-	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
-
-	target, cleanup := startFakeKMSServiceTLS(t, &fakeSealer{}, leaf)
+	target, bundle, cleanup := startFakeKMSServiceWithTestCA(t, &fakeSealer{})
 	defer cleanup()
 
 	oldStdin := os.Stdin
@@ -171,7 +156,7 @@ func TestSealCmdWithPinnedTLS(t *testing.T) {
 	}()
 
 	outPath := filepath.Join(t.TempDir(), "sealed.b64")
-	cfgPath := writeTLSClientConfig(t, e2eDeviceUUID, target, writeCABundle(t, ca))
+	cfgPath := writeTLSClientConfig(t, e2eDeviceUUID, target, bundle)
 	if err := runSeal(t.Context(), cfgPath, nil, outPath, false, false); err != nil {
 		t.Fatalf("runSeal with pinned CA failed: %v", err)
 	}
@@ -186,11 +171,7 @@ func TestSealCmdWithPinnedTLS(t *testing.T) {
 
 func TestSealCmdWithUnrelatedTLS(t *testing.T) {
 	// Cannot use t.Parallel — manipulates os.Stdin.
-	ca, caKey := generateTestCA(t, "azath-test-root")
-	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
-	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
-
-	target, cleanup := startFakeKMSServiceTLS(t, &fakeSealer{}, leaf)
+	target, _, cleanup := startFakeKMSServiceWithTestCA(t, &fakeSealer{})
 	defer cleanup()
 
 	oldStdin := os.Stdin
@@ -215,16 +196,11 @@ func TestSealCmdWithUnrelatedTLS(t *testing.T) {
 
 func TestSynologyWithPinnedTLS(t *testing.T) {
 	t.Parallel()
-	ca, caKey := generateTestCA(t, "azath-test-root")
-	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
-	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
-
-	target, cleanup := startFakeKMSServiceTLS(t, &fakeUnsealer{plaintext: []byte("pinned-passphrase")}, leaf)
+	target, bundle, cleanup := startFakeKMSServiceWithTestCA(t, &fakeUnsealer{plaintext: []byte("pinned-passphrase")})
 	defer cleanup()
 
-	cfg := writeClientConfigWithEndpoints(t, e2eDeviceUUID, target)
+	cfg := writeTLSClientConfig(t, e2eDeviceUUID, target, bundle)
 	appendShares(t, cfg, writeSealedBlob(t, bytes.Repeat([]byte{1}, 40)))
-	testClientConfigWithTLS(t, cfg, writeCABundle(t, ca))
 
 	mounted := ""
 	cmd := newSynologyCmdWithMount(func(_ context.Context, name string, secret []byte) error {
@@ -247,17 +223,12 @@ func TestSynologyWithPinnedTLS(t *testing.T) {
 
 func TestSynologyWithUnrelatedTLS(t *testing.T) {
 	t.Parallel()
-	ca, caKey := generateTestCA(t, "azath-test-root")
-	leafCert, leafKey, leafDER := generateTestLeaf(t, ca, caKey, []net.IP{net.ParseIP("127.0.0.1")})
-	leaf := tls.Certificate{Certificate: [][]byte{leafDER, ca.Raw}, PrivateKey: leafKey, Leaf: leafCert}
-
-	target, cleanup := startFakeKMSServiceTLS(t, &fakeUnsealer{plaintext: []byte("pinned-passphrase")}, leaf)
+	target, _, cleanup := startFakeKMSServiceWithTestCA(t, &fakeUnsealer{plaintext: []byte("pinned-passphrase")})
 	defer cleanup()
 
-	cfg := writeClientConfigWithEndpoints(t, e2eDeviceUUID, target)
-	appendShares(t, cfg, writeSealedBlob(t, bytes.Repeat([]byte{1}, 40)))
 	otherCA, _ := generateTestCA(t, "unrelated-root")
-	testClientConfigWithTLS(t, cfg, writeCABundle(t, otherCA))
+	cfg := writeTLSClientConfig(t, e2eDeviceUUID, target, writeCABundle(t, otherCA))
+	appendShares(t, cfg, writeSealedBlob(t, bytes.Repeat([]byte{1}, 40)))
 
 	cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted with wrong CA"); return nil })
 	cmd.SetOut(io.Discard)

@@ -135,5 +135,15 @@ Commit style: Conventional Commits — one `feat:` commit for Tasks 1–3, one `
 - Verification run in the worktree: `make build`, `make lint` (0 issues), `make test` (all packages pass, race), `docker build -f tests/docker/Dockerfile -t azath-docker-e2e .` + `docker run --rm --network none azath-docker-e2e` (PASS). The `go run ./cmd/azath config validate` smoke check ran as a built binary against a temp config with a missing bundle; it exited 1 with the wrapped error.
 - No learning candidates: no plan assumption was disproved. The planned mechanism refinement (pool loaded once at startup) and the pin-only test limit (`RootCAs` makes Go ignore `SSL_CERT_FILE`) held as written.
 
+**Simplification writer:** deepseek-v4.1-flash (opencode-go/deepseek-v4.1-flash)
+
+**Simplification ledger:**
+
+- `buildDialOptions` sets `RootCAs: rootCAs` in the `tls.Config` literal instead of assigning it under a nil check; a nil field and an unset field are the same value, so the branch was redundant.
+- `config validate` reuses `resolveCAPool` instead of re-testing `cfg.TLS != nil` around a direct `loadCAPool` call, which drops one nesting level and one duplicate nil check.
+- `TestCheckInsecureDevTLS`'s sibling helpers `generateTestCA`, `generateTestLeaf`, and `startFakeKMSServiceTLS` are now composed by one `startFakeKMSServiceWithTestCA` helper, removing the same four-line CA/leaf setup from six tests, and the append-based `testClientConfigWithTLS` helper is gone in favor of `writeTLSClientConfig` plus the existing `appendShares`.
+- The four installer docs previously said to pin by replacing `latest` in the URL. `deploy/scripts/install.sh:13` defaults `VERSION` to `latest` regardless of the script URL, so that recipe installs the newest binary. The lines now name `AZATH_VERSION`, which the plan already allows as a pin instruction that embeds no version.
+- Behavior unchanged: `make test` (race) and `docker run --rm --network none azath-docker-e2e` pass before and after; `make lint` reports 0 issues.
+
 - **Staging TLS check (blocks criterion 9 / manual sign-off).** Owner: Matteo. Trigger: after deploying the released binary to the NAS. Expected evidence: `azath synology --config /etc/azath/client-synology.yaml` with `tls.ca_file` set to the exported Caddy LAN root mounts shares with no system trust-store change; a wrong bundle fails with an x509 error before any Telegram approval is consumed.
 - **Automatic release (blocks installer rollout).** Owner: none (automated). Trigger: merge of the `feat:` commit to `main`. Expected evidence: semantic-release publishes v0.1.0 (a `feat:` commit bumps the minor version), and `releases/latest/download/install.sh` serves a binary that accepts `tls.ca_file`. No manual tagging; if semantic-release does not publish, investigate before any manual action.
