@@ -11,6 +11,14 @@ endpoints:
   - https://azath-vps.example.com:443
   - https://azath-lan.example.internal:443
 
+# Optional: pin TLS to a CA bundle instead of the system trust store.
+# When set, the bundle fully replaces the system root pool for verification;
+# there is no WebPKI fallback. One bundle can hold multiple roots, such as the
+# Caddy internal roots of both the LAN and VPS servers. Do not combine this
+# with --insecure-dev; the commands reject that combination.
+# tls:
+#   ca_file: /etc/azath/ca.pem
+
 shares:
   - name: homes
     sealed_blob: /etc/azath/secrets/homes.key.sealed

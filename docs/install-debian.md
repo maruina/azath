@@ -15,11 +15,7 @@ Run the release-distributed installer as root:
 curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | sh
 ```
 
-To pin a binary release, apply `AZATH_VERSION` to `sh`, not `curl`:
-
-```sh
-curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | AZATH_VERSION=v0.2.0 sh
-```
+To pin a binary release, set `AZATH_VERSION` to the release tag when running the installer; the variable must apply to `sh`, not `curl`.
 
 For accounts, file permissions, and service restart rules, see [Installer behavior](reference/installer.md#debian).
 

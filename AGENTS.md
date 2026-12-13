@@ -110,6 +110,6 @@ internal/
 - `systemd-analyze verify` and `caddy validate` validate systemd/Caddy files when tools are available.
 
 ## Synology CLI
-Use the same config for `seal` and `synology`: `device` identity, `endpoints`, and `shares` entries with `name` and `sealed_blob`. See `examples/client-synology.yaml` and `docs/runbooks/synology.md`.
+Use the same config for `seal` and `synology`: `device` identity, `endpoints`, `shares` entries with `name` and `sealed_blob`, and the optional `tls.ca_file` PEM bundle that replaces the system trust pool for verification. See `examples/client-synology.yaml` and `docs/runbooks/synology.md`.
 
 Run `azath synology --config /etc/azath/client-synology.yaml`. It calls only `/usr/syno/sbin/synoshare --enc_mount NAME PASSPHRASE`, directly, once per share. Continue after failure and return aggregate nonzero. Never expose subprocess diagnostics or plaintext. Only transport errors or empty responses permit endpoint failover; never retry a mount across endpoints. Cancellation stops further mounts. Unseal defaults to a 10-minute per-endpoint deadline (maximum 30 minutes); mounts have a one-minute deadline. Seal has a fixed 30-second RPC deadline. Use a narrow internal mount function seam in unit tests and the fixed DSM path in Docker. No generic runner or compatibility command is supported.

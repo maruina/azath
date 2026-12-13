@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -38,8 +39,15 @@ func newSynologyCmdWithMount(mount mountShare) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err = checkInsecureDevTLS(insecureDev, cfg); err != nil {
+				return err
+			}
 			if len(cfg.Shares) == 0 {
 				return errors.New("shares must contain at least one share")
+			}
+			rootCAs, err := resolveCAPool(cfg)
+			if err != nil {
+				return err
 			}
 			failed := false
 			type shareResultJSON struct {
@@ -61,7 +69,7 @@ func newSynologyCmdWithMount(mount mountShare) *cobra.Command {
 						if cmd.Context().Err() != nil {
 							break
 						}
-						plaintext, err = tryUnseal(cmd.Context(), endpoint, cfg.Device.UUID, blob, timeout, insecureDev)
+						plaintext, err = tryUnseal(cmd.Context(), endpoint, cfg.Device.UUID, blob, timeout, insecureDev, rootCAs)
 						if err == nil && len(plaintext) != 0 {
 							break
 						}
@@ -158,14 +166,14 @@ func mountSynologyShare(ctx context.Context, name string, plaintext []byte) erro
 }
 
 // tryUnseal transfers ownership of the decoded plaintext to its caller.
-func tryUnseal(ctx context.Context, endpoint string, deviceUUID string, sealedBytes []byte, perEndpointTimeout time.Duration, insecureDev bool) ([]byte, error) {
+func tryUnseal(ctx context.Context, endpoint string, deviceUUID string, sealedBytes []byte, perEndpointTimeout time.Duration, insecureDev bool, rootCAs *x509.CertPool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, perEndpointTimeout)
 	defer cancel()
 	target, err := endpointTarget(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := grpc.NewClient(target, buildDialOptions(insecureDev)...)
+	conn, err := grpc.NewClient(target, buildDialOptions(insecureDev, rootCAs)...)
 	if err != nil {
 		return nil, fmt.Errorf("creating gRPC client: %w", err)
 	}

@@ -8,11 +8,7 @@ The repository and release assets must be public. Run the release-distributed in
 curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | sh
 ```
 
-To install a specific binary release, apply `AZATH_VERSION` to `sh`, not `curl`:
-
-```sh
-curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | AZATH_VERSION=v0.2.0 sh
-```
+To pin a binary release, set `AZATH_VERSION` to the release tag when running the installer; the variable must apply to `sh`, not `curl`.
 
 The installer needs `curl`, `tar`, `sha256sum`, `mktemp`, and standard POSIX file utilities. It does not require Python, jq, 1Password CLI, GitHub tokens, or a configurable install directory. It installs `/usr/local/bin/azath`.
 

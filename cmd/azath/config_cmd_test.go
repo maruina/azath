@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -154,6 +155,30 @@ endpoints:
 	_, err = runCmd(t, "config", "validate", testutil.WriteConfig(t, invalidClient))
 	if err == nil {
 		t.Fatal("expected error for invalid client config, got nil")
+	}
+}
+
+func TestConfigValidate_ClientTLS(t *testing.T) {
+	t.Parallel()
+	client := func(caFile string) string {
+		return "device:\n  name: synology\n  uuid: 550e8400-e29b-41d4-a716-446655440000\nendpoints:\n  - https://azath-lan.example:443\ntls:\n  ca_file: " + caFile + "\n"
+	}
+	ca, _ := generateTestCA(t, "azath-test-root")
+
+	out, err := runCmd(t, "config", "validate", testutil.WriteConfig(t, client(writeCABundle(t, ca))))
+	if err != nil {
+		t.Fatalf("expected nil error for valid client config with CA bundle, got: %v", err)
+	}
+	if !strings.Contains(out, "config is valid") {
+		t.Errorf("expected 'config is valid' in output, got: %s", out)
+	}
+
+	_, err = runCmd(t, "config", "validate", testutil.WriteConfig(t, client(filepath.Join(t.TempDir(), "missing.pem"))))
+	if err == nil {
+		t.Fatal("expected error for missing CA bundle, got nil")
+	}
+	if !strings.Contains(err.Error(), "loading CA bundle:") {
+		t.Errorf("err.Error() = %q, want substring %q", err.Error(), "loading CA bundle:")
 	}
 }
 

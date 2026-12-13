@@ -6,6 +6,9 @@ Config input is limited to 64 KiB, 64 shares, and eight endpoints. Share names u
 
 Only an RPC error or an empty response permits endpoint failover. A nonempty response ends failover for that share, even if mounting fails. Denial, disabled devices, wrong keys, and decrypt errors produce random bytes under the KMS protocol; the client cannot identify these from the response. Invalid local blob encoding is reported as `invalid_blob` without an RPC.
 
+## TLS pinning
+The optional `tls.ca_file` config key names a PEM bundle used to verify `seal`, `synology`, and `config validate` connections. When the key is set, the bundle replaces the system trust pool for verification (pin-only); there is no WebPKI fallback. One bundle can contain several root certificates, which covers setups with multiple Caddy internal roots. The bundle is read with a 64 KiB limit and must contain at least one certificate; unreadable, oversized, or certificate-free bundles raise a `loading CA bundle:` error before any RPC. TLS 1.3 is the minimum version in both modes. `--insecure-dev` combined with `tls.ca_file` exits with an error naming both options. `config validate` reads the bundle and fails on an invalid file. Removing the `tls` section restores system trust-store verification.
+
 ## Talos
 ### Authorization
 azath authorizes Talos requests via the server's configured `devices[]` list. When Talos calls `Seal` during initial partition encryption or `Unseal` during boot, it transmits its node UUID. If the node UUID is configured and enabled in `server.yaml`, azath serves the request. `Unseal` additionally requires Telegram approval or a valid device-scoped approval-cache entry.

@@ -4,10 +4,13 @@
 # No extra module is needed.
 #
 # A LAN-only host is usually not reachable from the internet, so Let's Encrypt
-# HTTP-01 fails. Default to Caddy's internal CA and trust its root CA on the
-# Synology (DSM Control Panel > Security > Certificate) so azath synology can
-# verify TLS. For a real public cert, switch to DNS-01 via Cloudflare and the
-# caddy-dns/cloudflare plugin.
+# HTTP-01 fails. Default to Caddy's internal CA and pin its root in the azath
+# client config with tls.ca_file (see docs/runbooks/synology.md). Export the
+# root from this host (Debian package default:
+# /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt) and copy it
+# to the NAS. Importing it via DSM Control Panel > Security > Certificate is
+# not verified to update the trust store the Go client uses. For a real public
+# cert, switch to DNS-01 via Cloudflare and the caddy-dns/cloudflare plugin.
 
 azath-lan.example {
 	reverse_proxy h2c://127.0.0.1:7800

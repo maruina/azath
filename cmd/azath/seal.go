@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -66,11 +67,19 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
+	if err = checkInsecureDevTLS(insecureDev, clientCfg); err != nil {
+		return err
+	}
 	if len(endpoints) == 0 {
 		endpoints = clientCfg.Endpoints
 	}
 	if len(endpoints) == 0 {
 		return errors.New("at least one endpoint is required (from config or --endpoint)")
+	}
+
+	rootCAs, err := resolveCAPool(clientCfg)
+	if err != nil {
+		return err
 	}
 
 	// Read plaintext.
@@ -88,7 +97,7 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	if err != nil {
 		return err
 	}
-	dialOpts := buildDialOptions(insecureDev)
+	dialOpts := buildDialOptions(insecureDev, rootCAs)
 	conn, err := grpc.NewClient(target, dialOpts...)
 	if err != nil {
 		return fmt.Errorf("creating gRPC client: %w", err)
@@ -187,14 +196,16 @@ func constantTimeEqual(a, b []byte) bool {
 }
 
 // buildDialOptions returns gRPC dial options based on security mode.
-func buildDialOptions(insecureDev bool) []grpc.DialOption {
+// A non-nil rootCAs replaces the system root pool for pin-only verification.
+func buildDialOptions(insecureDev bool, rootCAs *x509.CertPool) []grpc.DialOption {
 	if insecureDev {
 		return []grpc.DialOption{
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 		}
 	}
-	// Enforce TLS 1.3 minimum for production use.
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+	// Enforce TLS 1.3 minimum for production use. A nil RootCAs keeps the
+	// system root pool.
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: rootCAs}
 	return []grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
 	}
@@ -203,6 +214,7 @@ func buildDialOptions(insecureDev bool) []grpc.DialOption {
 type shareConfig = config.ShareConfig
 type clientConfig = config.ClientConfig
 type clientDeviceConfig = config.ClientDeviceConfig
+type tlsClientConfig = config.TLSClientConfig
 
 func loadClientConfig(path string) (*config.ClientConfig, error) {
 	return config.LoadClientConfig(path)

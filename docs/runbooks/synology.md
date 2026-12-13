@@ -18,6 +18,9 @@ shares:
     sealed_blob: /etc/azath/secrets/homes.key.sealed
   - name: media
     sealed_blob: /etc/azath/secrets/media.key.sealed
+# Optional: pin TLS to a CA bundle instead of the system trust store.
+# tls:
+#   ca_file: /etc/azath/ca.pem
 ```
 
 Configure the same UUID as an enabled device on every server (generated via `azath config new-device --name synology --config /etc/azath/server.yaml`). Names must be unique within `shares`. Use one reliable LAN endpoint first. Additional endpoints provide transport failover, not independent retries of a failed mount. Servers have independent approval caches.
@@ -32,7 +35,18 @@ azath seal --config /etc/azath/client-synology.yaml --out /etc/azath/secrets/hom
 Repeat for `media` with its own passphrase and output path. Transfer only the config and sealed blobs to the NAS. Keep config and blobs root-owned and restrict access; see [deployment permissions](../deployment.md#backup).
 
 ## Unlock and schedule at boot
-Trust the Caddy CA in the trust store used by the azath process before connecting. The client uses system certificate verification and TLS 1.3 or later; it has no custom-CA flag. DSM trust-store integration needs validation on the target NAS.
+Pin the server CA in the client config before connecting. A Caddy `tls internal` host verifies against Caddy's own root, not a public authority. Export that root from the azath host, install it on the NAS, and reference it from `tls.ca_file`:
+
+1. Export the root on the azath host. The Debian package default is `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`; confirm the location with `systemctl show caddy -p Environment` or the `HOME` Caddy runs with.
+2. Copy the root to the NAS, for example as `/etc/azath/ca.pem`.
+3. Reference the bundle in `/etc/azath/client-synology.yaml`:
+
+   ```yaml
+   tls:
+     ca_file: /etc/azath/ca.pem
+   ```
+
+The bundle replaces the system trust store for verification; there is no WebPKI fallback. One bundle can hold several roots, so the same file can cover both a Caddy internal LAN root and a VPS internal root. Importing a certificate through DSM Control Panel > Security > Certificate is not verified to update the trust store the Go client uses; use `tls.ca_file` instead.
 
 Run as root on DSM:
 
