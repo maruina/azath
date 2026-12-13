@@ -12,7 +12,7 @@
 
 Confirmed code facts (base `origin/main`):
 
-- `ClientConfig` (`internal/config/client.go:27`) holds `Shares`, `Device`, `Endpoints`. `LoadClientConfigFromBytes` decodes with `dec.KnownFields(true)`, so unknown keys are already rejected; a new optional field is the only config change needed.
+- `ClientConfig` (`internal/config/client.go:29`) holds `Shares`, `Device`, `Endpoints`. `LoadClientConfigFromBytes` decodes with `dec.KnownFields(true)`, so unknown keys are already rejected; a new optional field is the only config change needed.
 - `buildDialOptions(insecureDev bool)` (`cmd/azath/seal.go:190`) has exactly two call sites: `runSeal` (`cmd/azath/seal.go:91`) and `tryUnseal` (`cmd/azath/client.go:168`). `tryUnseal` runs per share per endpoint (up to 64 shares × 8 endpoints), so the CA pool is loaded once at command startup and threaded through as `*x509.CertPool`, rather than re-reading the file per call. This is a mechanism refinement of the design's "thread the client config through `buildDialOptions`"; the observable behavior is unchanged.
 - `azath config validate` (`cmd/azath/config_cmd.go:63`) already calls `config.LoadClientConfig` in its client branch, so the CA-file existence check can stay in `cmd/azath` (package main). No need to promote the helper to `internal/`.
 - `readBounded(path, limit)` (`cmd/azath/client.go`) is the existing bounded-read style (blobs use 16 KiB, client config 64 KiB via `internal/config.readBoundedFile`). The CA bundle uses 64 KiB, matching the config limit; two Caddy internal roots fit comfortably.
@@ -32,7 +32,7 @@ Confirmed code facts (base `origin/main`):
 Each criterion is observable behavior verified at the stated tier:
 
 1. `local` — A client config without `tls` validates and behaves exactly as today (system root pool, TLS 1.3 minimum).
-2. `local` — `tls` present with empty `ca_file` is rejected by `config.LoadClientConfig` with a message naming `tls.ca_file`.
+2. `local` — `tls` present with an empty `ca_file` (`tls: {}` or `tls: {ca_file: ""}`) is rejected by `config.LoadClientConfig` with a message naming `tls.ca_file`; a bare `tls:` key with no value decodes to a nil pointer and is treated as absent.
 3. `local` — A config with an unknown key under `tls` is rejected by the existing `KnownFields(true)` decoder.
 4. `local` — With `tls.ca_file` set to a bundle containing the CA that signed the endpoint certificate, `seal` and `synology` connect and complete their RPCs.
 5. `local` — With `tls.ca_file` set to an unrelated CA, the TLS handshake fails with an x509 verification error. Pin-only semantics (the bundle replaces, never extends, the system root pool) follow from `crypto/tls` when `RootCAs` is set; the code review check is that `RootCAs` is the only root source passed to `tls.Config`.
@@ -47,25 +47,27 @@ Files: `internal/config/client.go`, `internal/config/client_test.go`.
 
 - [ ] Add `TLSClientConfig` with `CAFile string \`yaml:"ca_file"\`` and an optional `TLS *TLSClientConfig \`yaml:"tls"\`` field on `ClientConfig`.
 - [ ] In `LoadClientConfigFromBytes`, reject `TLS != nil` with an empty `CAFile` using an error naming `tls.ca_file` (repo error style: lowercase, no trailing punctuation).
-- [ ] Table tests in `internal/config/client_test.go` style (existing cases use `name`/`yaml`/`wantErr` rows): `tls` absent stays valid; `tls` with `ca_file` set is structurally valid (`LoadClientConfigFromBytes` touches no filesystem); `tls` with empty `ca_file` is rejected; unknown key under `tls` is rejected; server config path unaffected.
-- [ ] `make test ./internal/config/...` passes.
+- [ ] Table tests in `internal/config/client_test.go` style (existing cases use `name`/`yaml`/`wantErr` rows): `tls` absent stays valid; bare `tls:` with no value stays valid (nil pointer, treated as absent); `tls` with `ca_file` set is structurally valid (`LoadClientConfigFromBytes` touches no filesystem); `tls: {}` and `tls: {ca_file: ""}` are rejected; unknown key under `tls` is rejected; server config path unaffected.
+- [ ] `go test ./internal/config/... -race -count=1` passes.
 
 Note: `LoadClientConfigFromBytes` deliberately does not stat or read `ca_file`; filesystem checks belong to the `cmd/azath` callers so bytes-based tests stay filesystem-free.
 
 ## Task 2: CA bundle loader and dial option threading
 
-Files: `cmd/azath/seal.go`, `cmd/azath/client.go`, and a new small file for the loader (suggest `cmd/azath/ca.go`) with its tests beside the existing TLS dial tests.
+Files: `cmd/azath/seal.go`, `cmd/azath/client.go`, `cmd/azath/seal_test.go`, `cmd/azath/synology_validation_test.go`, and a new small file for the loader (suggest `cmd/azath/ca.go`) with its tests beside the existing TLS dial tests.
 
 - [ ] Add `loadCAPool(path string) (*x509.CertPool, error)` in package `main`: bounded read via the existing `readBounded` helper with a 64 KiB limit; iterate `pem.Decode` blocks, parse every `CERTIFICATE` block with `x509.ParseCertificate`; require at least one certificate; wrap errors as `loading CA bundle: %w`. Never include file contents or parsed key material in errors.
 - [ ] Change `buildDialOptions` to `buildDialOptions(insecureDev bool, rootCAs *x509.CertPool)`: `insecureDev` → insecure credentials (unchanged); otherwise `tls.Config{MinVersion: tls.VersionTLS13}` plus `RootCAs` only when `rootCAs != nil`. No `InsecureSkipVerify`, no `ServerName` override; standard hostname verification stays.
-- [ ] In `runSeal` and in the `synology` `RunE` (`cmd/azath/client.go`), after loading the client config: resolve the pool once (`nil` when `cfg.TLS == nil`, else `loadCAPool(cfg.TLS.CAFile)`) and pass it to both `buildDialOptions` call sites.
+- [ ] In `runSeal`, after loading the client config: resolve the pool once (`nil` when `cfg.TLS == nil`, else `loadCAPool(cfg.TLS.CAFile)`) and pass it to the `buildDialOptions` call at `cmd/azath/seal.go:91`.
+- [ ] In `cmd/azath/client.go`, resolve the pool once in the `synology` `RunE` and thread it through `tryUnseal` (`cmd/azath/client.go:161`), which gains a `rootCAs *x509.CertPool` parameter alongside `insecureDev` and passes it to the `buildDialOptions` call at `cmd/azath/client.go:168`. Update every `tryUnseal` caller: the `RunE` loop at `cmd/azath/client.go:64` and the test callers in `cmd/azath/seal_test.go` and `cmd/azath/synology_validation_test.go`.
 - [ ] Fail-fast check in both commands, after config load and before pool loading and any network call: if `--insecure-dev` is set and `cfg.TLS != nil`, return an error naming both `--insecure-dev` and `tls.ca_file`.
 - [ ] Tests (extend the `cmd/azath/endpoint_tls_test.go` pattern; `t.Parallel()`, `t.Context()`, no testify):
   - `loadCAPool` accepts a multi-certificate bundle and returns a pool that verifies a leaf signed by one of its roots.
   - `loadCAPool` rejects: nonexistent file, empty file, non-PEM content, PEM with no `CERTIFICATE` blocks, oversized bundle.
   - TLS dial against an httptest TLS server signed by a generated test CA: matching bundle connects and completes an Unseal via `fakeUnsealer`; unrelated bundle fails x509 verification. Test limit: no local test can hold a WebPKI-trusted chain, so pin-only (no system-pool fallback) is established by the `RootCAs`-only `tls.Config` construction, which `crypto/tls` treats as a full replacement, not by a unit test.
+  - Command-level wiring test per command against an httptest TLS gRPC server whose root exists only in the bundle: with `tls.ca_file` set, `runSeal` (stdin-pipe pattern from `cmd/azath/seal_integration_test.go`, fake sealer server) and `synology` (`newSynologyCmdWithMount` with a stub mount) complete their RPCs; without the bundle in the pool, the same command fails x509 verification. These tests must fail if the pool is not threaded to the RPC path.
   - Fail-fast: command-level wiring test (the `cmd.SetArgs` pattern used by `cmd/azath/synology_test.go`) asserting `seal --insecure-dev` and `synology --insecure-dev` with a `tls.ca_file` config error before any RPC.
-- [ ] `make test ./cmd/azath/...` passes.
+- [ ] `go test ./cmd/azath/... -race -count=1` passes.
 
 ## Task 3: `config validate` loads the CA bundle
 
@@ -73,16 +75,18 @@ Files: `cmd/azath/config_cmd.go`, `cmd/azath/config_cmd_test.go`.
 
 - [ ] In the client-config branch of `config validate`, after `config.LoadClientConfig` succeeds, call `loadCAPool(cfg.TLS.CAFile)` when `cfg.TLS != nil`; on error, fail validation with the `loading CA bundle:` error so a bad bundle fails at validation time, not at first boot.
 - [ ] Tests: valid client config with a real temp CA bundle file passes; same config with a missing bundle file fails with the wrapped error; `tls` absent skips the file check (no filesystem requirement).
-- [ ] `go run . config validate` smoke-checked against a temp config with a missing bundle: exits nonzero.
+- [ ] `go run ./cmd/azath config validate <temp-config>` smoke-checked against a temp config with a missing bundle: exits nonzero.
 
 ## Task 4: Documentation and examples
 
 Same PR. Load `diataxis`/`write` guidance while editing prose.
 
 - [ ] `examples/client-synology.yaml`: add a commented `tls:` section showing `ca_file`, stating pin-only semantics (system root pool fully replaced, no WebPKI fallback) and the multi-root use case (one bundle can contain both the Caddy LAN and VPS internal roots).
-- [ ] `docs/runbooks/synology.md`: replace the trust-store paragraph ("Trust the Caddy CA in the trust store used by the azath process before connecting... it has no custom-CA flag...") with the `ca_file` flow: export Caddy's internal root from the azath host (`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`), install the bundle on the NAS (e.g. `/etc/azath/ca.pem`), and reference it from `tls.ca_file`. Keep the note that live DSM behavior is otherwise unverified.
+- [ ] `docs/runbooks/synology.md`: replace the trust-store paragraph ("Trust the Caddy CA in the trust store used by the azath process before connecting... it has no custom-CA flag...") with the `ca_file` flow: export Caddy's internal root from the azath host (`root.crt` under Caddy's PKI authorities directory; `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt` is the Debian package default — confirm on the target host with `systemctl show caddy -p Environment` or the `HOME` Caddy runs with), install the bundle on the NAS (e.g. `/etc/azath/ca.pem`), and reference it from `tls.ca_file`. Add the commented `tls:` section to the inline YAML block near the top of the runbook so the example matches the new step. Keep the note that live DSM behavior is otherwise unverified.
+- [ ] `deploy/caddy/Caddyfile.lan.example`: rewrite the comment block (lines 6–10) that directs operators to trust the root via DSM Control Panel > Security > Certificate, so the example points at `tls.ca_file` with the exported root and keeps the caveat that DSM trust-store import is unverified for the Go client.
 - [ ] `docs/runbooks/deploy-lan-vps.md`: replace the equivalent caveat in the LAN Caddyfile step ("Clients must trust its root CA. The azath CLI uses system certificate verification; importing a certificate in DSM's UI has not been verified...") the same way, and mention the VPS side (its endpoint uses Let's Encrypt; if the bundle also pins the LAN root, keep both roots in the one file).
 - [ ] `docs/reference/clients.md`: factual section for the Synology client: pin-only semantics, TLS 1.3 minimum, bundle replaces (not extends) the system root pool, multiple roots per bundle, 64 KiB bundle size limit, `loading CA bundle:` error prefix, fail-fast interaction with `--insecure-dev`, and that `config validate` checks the file.
+- [ ] `docs/reference/runtime.md:29` states that production CLI connections use system certificate verification and require TLS 1.3; keep that as the default and add the pin-only `tls.ca_file` override, cross-linked to `docs/reference/clients.md`.
 - [ ] Stale version examples: change `AZATH_VERSION=v0.2.0` to `AZATH_VERSION=v0.0.4` in `docs/deployment.md:14`, `docs/runbooks/deploy-lan-vps.md:31`, `docs/install-debian.md:21`, `docs/install-synology.md:26` (verified latest release).
 - [ ] Root `AGENTS.md` "Synology CLI" section: add the optional `tls.ca_file` key to the config summary so the agent reference matches the shipped config shape.
 - [ ] Docs check: `docs/README.md` index needs no new entries (no new files); `docs/testing.md` coverage statement still holds (Docker E2E wires `--insecure-dev`, not pinned TLS).
@@ -103,6 +107,8 @@ This change touches client wiring, so the Docker E2E suite is also required (AGE
 docker build -f tests/docker/Dockerfile -t azath-docker-e2e .
 docker run --rm --network none azath-docker-e2e
 ```
+
+The suite exercises TLS through the system pool: `tests/docker/e2e_test.go:120` supplies the Caddy root via `SSL_CERT_FILE`, not `--insecure-dev`. Test limit: an explicit `RootCAs` makes Go ignore `SSL_CERT_FILE`, so pinned TLS cannot be exercised by extending the suite as-is; wiring it would require the E2E to generate a bundle and pass it through the config file.
 
 Acceptance criteria 1–8 map to the Task 1–3 tests and the `make test` gate; criterion 9 is a manual staging check (below).
 
