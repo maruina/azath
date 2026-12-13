@@ -25,11 +25,7 @@ Install on each Debian 13 server. See [install-debian.md](../install-debian.md) 
 curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | sh
 ```
 
-Pin a binary release by applying `AZATH_VERSION` to `sh`:
-
-```sh
-curl -fsSL https://github.com/maruina/azath/releases/latest/download/install.sh | AZATH_VERSION=v0.2.0 sh
-```
+Pin a release by replacing `latest` with the release tag in the URL.
 
 A fresh install creates the account, missing `/etc/azath` directory, and vendor unit, but never enables or starts the service. A same-identity rerun does not restart it. A different `--version` identity restarts only a service that was active before replacement. If the installer cannot determine service state, it stops before replacing the binary. If a restart fails, inspect `systemctl status azath.service --no-pager` and roll back:
 
@@ -167,7 +163,7 @@ azath-lan.example.internal {
 }
 ```
 
-This matches the internal-CA setup in `deploy/caddy/Caddyfile.lan.example`. Install and configure Caddy separately; the azath installer does not install it. Clients must trust its root CA. The azath CLI uses system certificate verification; importing a certificate in DSM's UI has not been verified to update the trust store used by the Go client.
+This matches the internal-CA setup in `deploy/caddy/Caddyfile.lan.example`. Install and configure Caddy separately; the azath installer does not install it. The azath CLI verifies TLS against the CA bundle named by the client config's `tls.ca_file`; the bundle replaces the system trust store and can hold several roots. Export the Caddy root from this host (Debian package default: `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`), copy it to the NAS, and reference it from `tls.ca_file`. Importing a certificate in DSM's UI is not verified to update the trust store used by the Go client.
 
 ### VPS Caddyfile
 File: `/etc/caddy/Caddyfile`
@@ -178,7 +174,7 @@ azath-vps.example.com {
 }
 ```
 
-Caddy automatically provisions a Let's Encrypt certificate for the public domain.
+Caddy automatically provisions a Let's Encrypt certificate for the public domain. Let's Encrypt is publicly trusted, so `tls.ca_file` needs no extra root for this endpoint. If you pin the LAN root in the bundle, keep both roots in the one file once this endpoint also moves to `tls internal`.
 
 ## Step 4: Configure systemd
 See `deploy/systemd/azath.service` for a production systemd unit. The service must:

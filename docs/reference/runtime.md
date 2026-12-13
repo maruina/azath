@@ -26,7 +26,7 @@ On Linux, production startup attempts memory locking and disables core dumps. Fa
 - `azath seal` uses the first selected endpoint with a 30-second RPC deadline; it does not retry across endpoints.
 - Synology Unseal has a per-endpoint deadline of 10 minutes by default (`--timeout`, maximum 30 minutes). Each mount has a one-minute deadline. Caller cancellation stops later mounts.
 
-Production CLI connections use system certificate verification and require TLS 1.3 or later. Endpoints accept `https://host:port` or bare `host:port`, including bracketed IPv6 addresses. Paths, credentials, queries, and fragments are rejected. `--insecure-dev` selects plaintext transport for local tests.
+Production CLI connections use system certificate verification and require TLS 1.3 or later. The optional client config key `tls.ca_file` replaces the system trust pool with a pinned PEM bundle; see [Client integration](clients.md#tls-pinning). Endpoints accept `https://host:port` or bare `host:port`, including bracketed IPv6 addresses. Paths, credentials, queries, and fragments are rejected. `--insecure-dev` selects plaintext transport for local tests and is rejected when `tls.ca_file` is set.
 
 ## Example deployment ports
 | Port | Service | Interface | Notes |
