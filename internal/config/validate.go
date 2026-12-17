@@ -217,6 +217,7 @@ func validateGate(cfg *Config, vc *ValidatedConfig, errs *[]error) {
 		} else {
 			validateDuration("gate.telegram.approval_cache_ttl", cacheTTL, &vc.TelegramApprovalCacheTTL, errs)
 		}
+		vc.TelegramAnnounceStartup = g.Telegram.AnnounceStartup
 	default:
 		*errs = append(*errs, fmt.Errorf("gate.type must be: telegram; got %q", g.Type))
 	}

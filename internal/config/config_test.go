@@ -163,6 +163,59 @@ devices:
 	}
 }
 
+func TestLoad_AnnounceStartup(t *testing.T) {
+	t.Parallel()
+	base := `
+server:
+  name: test-server
+  listen: "127.0.0.1:7800"
+master_key:
+  source: file
+  path: /etc/azath/master.key
+devices:
+  - name: talos-node
+    uuid: 550e8400-e29b-41d4-a716-446655440000
+gate:
+  type: telegram
+  telegram:
+    bot_token_ref: "op://vault/azath/bot-token"
+    chat_id: "123456789"
+    authorized_user_id: "987654321"
+`
+	tests := []struct {
+		name    string
+		extra   string
+		want    bool
+		wantErr bool
+	}{
+		{name: "omitted yields false", extra: "", want: false},
+		{name: "true yields true", extra: "    announce_startup: true\n", want: true},
+		{name: "non-boolean rejected", extra: "    announce_startup: sometimes\n", wantErr: true},
+		{name: "unknown key rejected", extra: "    announce_startup_unknown: true\n", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := config.Load(testutil.WriteConfig(t, base+tc.extra))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected decoding error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load returned error: %v", err)
+			}
+			if cfg.Gate == nil || cfg.Gate.Telegram == nil {
+				t.Fatalf("telegram gate not loaded: %+v", cfg.Gate)
+			}
+			if cfg.Gate.Telegram.AnnounceStartup != tc.want {
+				t.Errorf("announce_startup = %v, want %v", cfg.Gate.Telegram.AnnounceStartup, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoad_MultiDocument(t *testing.T) {
 	t.Parallel()
 	multiDoc := minimalYAML + "\n---\nserver:\n  listen: \":9999\"\n"

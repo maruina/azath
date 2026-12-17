@@ -52,10 +52,33 @@ func TestNewMetrics_Registration(t *testing.T) {
 		"azath_master_key_loaded",
 		"azath_gate_approvals_total",
 		"azath_gate_api_errors_total",
+		"azath_gate_last_successful_poll_timestamp",
+		"azath_gate_poll_failures_total",
 	}
 	for _, name := range expected {
 		if _, ok := families[name]; !ok {
 			t.Errorf("expected metric %q not registered", name)
+		}
+	}
+}
+
+func TestNewMetrics_PollMetricsHaveNoLabels(t *testing.T) {
+	t.Parallel()
+	m := observability.NewMetrics()
+	m.GateLastSuccessfulPoll.Set(1234)
+	m.GatePollFailures.Inc()
+
+	families := metricFamilies(t, m)
+	for _, name := range []string{"azath_gate_last_successful_poll_timestamp", "azath_gate_poll_failures_total"} {
+		mf, ok := families[name]
+		if !ok {
+			t.Fatalf("metric %q not registered", name)
+		}
+		if len(mf.GetMetric()) != 1 {
+			t.Errorf("metric %q has %d series, want 1", name, len(mf.GetMetric()))
+		}
+		if labels := mf.GetMetric()[0].GetLabel(); len(labels) != 0 {
+			t.Errorf("metric %q has labels %v, want none", name, labels)
 		}
 	}
 }

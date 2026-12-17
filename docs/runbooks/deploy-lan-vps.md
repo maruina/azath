@@ -214,6 +214,8 @@ Verify the health endpoint returns ready before upgrading the redundant server:
 curl http://127.0.0.1:9090/readyz
 ```
 
+With a Telegram gate configured, the `/readyz` body also contains `gate_last_poll_age_seconds`. Check that the value stays below the configured `approval_ttl` and that `azath_gate_last_successful_poll_timestamp` advances on the same listener at `/metrics`. `azath_gate_poll_failures_total` counts failed poll attempts and does not include shutdown cancellation. The age field is informational: it never changes the `/readyz` HTTP status. Do not probe `getUpdates` directly to test Telegram, because an out-of-band request displaces the live long poll with HTTP 409 responses. The optional `gate.telegram.announce_startup: true` setting sends one best-effort Telegram message after startup with the server name, version, key source, and `mlock_addr_locked` value; it is disabled by default and does not delay listener startup.
+
 If `/readyz` is not ready or `op read` resolution fails at startup, inspect the logs:
 
 ```bash
@@ -247,11 +249,11 @@ The server reads devices only at startup. After adding, enabling, or disabling a
 When the service account token is rotated:
 
 1. Update `/etc/azath/onepassword.env` on both servers with the new token.
-2. Restart one server at a time and verify its `/readyz` response before restarting the other. `/readyz` checks the loaded key, not live Telegram connectivity:
+2. Restart one server at a time and verify its `/readyz` response before restarting the other. `/readyz` checks the loaded key; a Telegram outage never changes its HTTP status:
    ```bash
    sudo systemctl restart azath
    ```
-3. Verify `/readyz` returns ready on both servers.
+3. Verify `/readyz` returns ready on both servers and that `gate_last_poll_age_seconds` stays small.
 
 ## Failure modes
 ### LAN down, VPS works
@@ -261,7 +263,7 @@ Client falls back to the VPS endpoint. Telegram approval still required.
 With LAN-first endpoint order, the client uses LAN without contacting the VPS.
 
 ### Telegram unavailable
-Without a valid approval-cache entry, both LAN and VPS servers fail closed: Unseal requests return `codes.OK` with random bytes. An unexpired cache entry can still permit unsealing for its device. Restore Telegram access before requests need fresh approval.
+Without a valid approval-cache entry, both LAN and VPS servers fail closed: Unseal requests return `codes.OK` with random bytes. An unexpired cache entry can still permit unsealing for its device. Restore Telegram access before requests need fresh approval. A growing `gate_last_poll_age_seconds`, an advancing `azath_gate_poll_failures_total`, and the `AzathGatePollStale` alert show the outage; do not issue direct `getUpdates` probes.
 
 ### Wrong master key on one server
 Unseal returns random bytes. A nonempty response ends failover for that share. The client rejects invalid passphrases or reports mount failure, then continues to later shares and returns nonzero. A manual rerun starts at the first endpoint and can attempt already mounted shares again. Correct the key mismatch rather than relying on failover.

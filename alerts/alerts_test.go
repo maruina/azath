@@ -55,6 +55,7 @@ func TestAlertRules_ExpectedAlerts(t *testing.T) {
 		"AzathMasterKeyNotLoaded",
 		"AzathUnsealFailureRateHigh",
 		"AzathGateAPIError",
+		"AzathGatePollStale",
 		"AzathUnsealRateSpike",
 	}
 
@@ -69,6 +70,42 @@ func TestAlertRules_ExpectedAlerts(t *testing.T) {
 		if _, ok := found[name]; !ok {
 			t.Errorf("expected alert %q not found in azath.yml", name)
 		}
+	}
+}
+
+// TestAlertRules_GatePollStale checks that AzathGatePollStale uses the poll
+// timestamp gauge with a zero-timestamp guard so gate-less configs stay quiet.
+func TestAlertRules_GatePollStale(t *testing.T) {
+	t.Parallel()
+	rf := loadAlertFile(t)
+
+	var rule *alertRule
+	for _, group := range rf.Groups {
+		for i := range group.Rules {
+			if group.Rules[i].Alert == "AzathGatePollStale" {
+				rule = &group.Rules[i]
+			}
+		}
+	}
+	if rule == nil {
+		t.Fatal("AzathGatePollStale not found")
+	}
+	for _, want := range []string{
+		"azath_gate_last_successful_poll_timestamp > 0",
+		"time() - azath_gate_last_successful_poll_timestamp > 600",
+	} {
+		if !strings.Contains(rule.Expr, want) {
+			t.Errorf("expr = %q, want substring %q", rule.Expr, want)
+		}
+	}
+	if rule.For != "1m" {
+		t.Errorf("for = %q, want %q", rule.For, "1m")
+	}
+	if rule.Labels["severity"] != "warning" {
+		t.Errorf("severity = %q, want %q", rule.Labels["severity"], "warning")
+	}
+	if !strings.Contains(rule.Annotations["description"], "approval_ttl") {
+		t.Errorf("description = %q, want approval_ttl guidance", rule.Annotations["description"])
 	}
 }
 

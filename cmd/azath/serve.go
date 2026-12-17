@@ -131,6 +131,7 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 
 	// Initialize Telegram gate if configured.
 	var g gate.Gate
+	var telegramGate *gate.TelegramGate
 	if cfg.Gate != nil && cfg.Gate.Type == config.GateTypeTelegram {
 		var botToken []byte
 		botToken, err = resolver.Resolve(ctx, vc.TelegramBotTokenRef)
@@ -139,8 +140,18 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 		}
 		defer crypto.ZeroOnReturn(&botToken)
 
-		gateOptions = append(gateOptions, gate.WithPromptRateLimit(vc.TelegramRateLimit))
-		g, err = gate.NewTelegramGate(
+		// Baseline the poll gauge at gate construction time; a successful poll
+		// overwrites it. Set it before the poll goroutine starts so the baseline
+		// cannot race with a poll success.
+		metrics.GateLastSuccessfulPoll.Set(float64(time.Now().Unix()))
+		gateOptions = append(gateOptions,
+			gate.WithPromptRateLimit(vc.TelegramRateLimit),
+			gate.WithPollCallbacks(
+				func(at time.Time) { metrics.GateLastSuccessfulPoll.Set(float64(at.Unix())) },
+				metrics.GatePollFailures.Inc,
+			),
+		)
+		telegramGate, err = gate.NewTelegramGate(
 			cfg.Server.Name,
 			botToken,
 			vc.TelegramChatID,
@@ -153,6 +164,7 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 		if err != nil {
 			return fmt.Errorf("creating telegram gate: %w", err)
 		}
+		g = telegramGate
 		defer func() {
 			if closeErr := g.Close(); closeErr != nil {
 				logger.Warn("closing telegram gate", slog.Any("error", closeErr))
@@ -177,6 +189,11 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 		}
 		return nil
 	})
+	if telegramGate != nil {
+		hc.RegisterDetail("gate_last_poll_age_seconds", func(context.Context) (any, bool) {
+			return telegramGate.LastPollAge().Seconds(), true
+		})
+	}
 	httpSrv := observability.NewHTTPServer(cfg.Server.MetricsListen, hc, metrics.Registry)
 
 	// Open the listener before starting goroutines so a bind error is returned
@@ -210,6 +227,9 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 		slog.Bool("mlock_addr_locked", mlocked), // reflects mlockall only; RLIMIT_CORE logged separately on failure
 		slog.Bool("dev", dev),
 	)
+	if telegramGate != nil && vc.TelegramAnnounceStartup {
+		telegramGate.AnnounceStartup(version, string(cfg.MasterKey.Source), mlocked)
+	}
 
 	var serveErr error
 	select {

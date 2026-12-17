@@ -24,6 +24,8 @@ type fakeTelegram struct {
 	server    *httptest.Server
 	approve   []string
 	deny      []string
+	messages  []string
+	markups   int
 	updates   []map[string]any
 	sendError int
 	pollError int
@@ -43,26 +45,41 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 				return
 			}
 			var body struct {
-				ReplyMarkup struct {
-					InlineKeyboard [][]struct {
-						CallbackData string `json:"callback_data"`
-					} `json:"inline_keyboard"`
-				} `json:"reply_markup"`
+				Text        string          `json:"text"`
+				ReplyMarkup json.RawMessage `json:"reply_markup"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				w.WriteHeader(400)
 				return
 			}
-			for _, row := range body.ReplyMarkup.InlineKeyboard {
-				for _, button := range row {
-					if len(button.CallbackData) == 0 || len(button.CallbackData) > 64 {
-						w.WriteHeader(400)
-						return
+			f.messages = append(f.messages, body.Text)
+			// Announcements carry no reply_markup; only approval prompts have buttons.
+			if len(body.ReplyMarkup) > 0 && string(body.ReplyMarkup) != "null" {
+				var markup struct {
+					InlineKeyboard [][]struct {
+						CallbackData string `json:"callback_data"`
+					} `json:"inline_keyboard"`
+				}
+				if err := json.Unmarshal(body.ReplyMarkup, &markup); err != nil {
+					w.WriteHeader(400)
+					return
+				}
+				for _, row := range markup.InlineKeyboard {
+					for _, button := range row {
+						if len(button.CallbackData) == 0 || len(button.CallbackData) > 64 {
+							w.WriteHeader(400)
+							return
+						}
 					}
 				}
+				if len(markup.InlineKeyboard) == 0 || len(markup.InlineKeyboard[0]) < 2 {
+					w.WriteHeader(400)
+					return
+				}
+				f.markups++
+				f.approve = append(f.approve, markup.InlineKeyboard[0][0].CallbackData)
+				f.deny = append(f.deny, markup.InlineKeyboard[0][1].CallbackData)
 			}
-			f.approve = append(f.approve, body.ReplyMarkup.InlineKeyboard[0][0].CallbackData)
-			f.deny = append(f.deny, body.ReplyMarkup.InlineKeyboard[0][1].CallbackData)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		} else {
 			if f.pollError != 0 {
@@ -75,6 +92,18 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 	}))
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+func (f *fakeTelegram) sentMessages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.messages...)
+}
+
+func (f *fakeTelegram) markupSends() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.markups
 }
 func (f *fakeTelegram) sentApprovals() []string {
 	f.mu.Lock()
