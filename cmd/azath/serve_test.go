@@ -401,17 +401,11 @@ func TestServeCmd_ReadyzGatePollAge(t *testing.T) {
 	}))
 	t.Cleanup(telegram.Close)
 
+	// pollHTTP only returns on a 200 response whose body carries the field.
 	base, _ := startDevServe(t, cfgPath, metricsAddr, telegram.URL)
-	status, body := pollHTTP(t, base+"/readyz", 10*time.Second, func(status int, body string) bool {
-		if status != http.StatusOK {
-			return false
-		}
-		var payload map[string]any
-		return json.Unmarshal([]byte(body), &payload) == nil && payload["gate_last_poll_age_seconds"] != nil
+	_, body := pollHTTP(t, base+"/readyz", 10*time.Second, func(status int, body string) bool {
+		return status == http.StatusOK && strings.Contains(body, `"gate_last_poll_age_seconds":`)
 	})
-	if status != http.StatusOK {
-		t.Fatalf("/readyz status = %d, want 200", status)
-	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		t.Fatalf("decoding /readyz: %v", err)

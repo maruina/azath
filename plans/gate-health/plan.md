@@ -144,5 +144,8 @@ Run from the feature worktree:
 
 - Operator: after the PR merges and the LAN server is redeployed, verify `curl http://127.0.0.1:9090/readyz` includes a numeric `gate_last_poll_age_seconds`, verify Prometheus shows `azath_gate_last_successful_poll_timestamp` advancing and `azath_gate_poll_failures_total` stable, and verify the `AzathGatePollStale` alert loads with a threshold aligned to the server's configured `approval_ttl`. This check blocks closing issue #50 as verified; expected evidence is the recorded `/readyz` output and Prometheus query results without any direct `getUpdates` probe.
 
+## Simplify pass
+- 2026-06-12: Test-only simplification in `cmd/azath/serve_test.go` `TestServeCmd_ReadyzGatePollAge`: removed the duplicated JSON decode and the post-`pollHTTP` status re-check; the condition now filters on status and field presence and the decoded body drives all assertions. Production code left unchanged.
+
 ## Learning candidates
 - 2026-06-12: An httptest handler that blocks on `r.Context().Done()` with an unread request body never observes client disconnect, so it hung on server close; gate send-cancellation tests use a custom `http.RoundTripper` like `internal/gate/telegram_regression_test.go` instead — evidence: `internal/gate/announce_test.go` `TestAnnounceStartupReturnsBeforeSendAndCloseCancels`, `go test ./internal/gate/... -race -count=1`.
