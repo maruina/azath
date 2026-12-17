@@ -54,6 +54,8 @@ type ValidatedConfig struct {
 	// TelegramApprovalCacheTTL is the parsed approval_cache_ttl from gate.telegram.
 	// Defaults to 2m when gate.type is telegram and not explicitly set to 0.
 	TelegramApprovalCacheTTL time.Duration
+	// TelegramAnnounceStartup is gate.telegram.announce_startup. False when omitted.
+	TelegramAnnounceStartup bool
 }
 
 // ServerConfig holds gRPC server and observability settings.
@@ -111,6 +113,7 @@ type TelegramGateConfig struct {
 	RateLimit        string `yaml:"rate_limit,omitempty"`
 	ApprovalTTL      string `yaml:"approval_ttl,omitempty"`
 	ApprovalCacheTTL string `yaml:"approval_cache_ttl,omitempty"`
+	AnnounceStartup  bool   `yaml:"announce_startup,omitempty"`
 }
 
 // Load reads a YAML config file from path, applies safe defaults, and returns

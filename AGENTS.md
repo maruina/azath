@@ -100,6 +100,9 @@ internal/
 - Approval cache is in-memory only. The gate supports zero TTL internally and still completes current waiters, but server config validation rejects zero TTL. Do not document `approval_cache_ttl: 0s` as a supported server setting.
 - HTTP timeout must exceed the 30-second Telegram long poll. Bound JSON response reads (64 KiB send, 1 MiB updates).
 - Telegram API failures fail closed.
+- Poll metrics count non-cancellation failures: `azath_gate_poll_failures_total` increments for transport, HTTP status, decode, and `ok=false` errors, but not for the long poll canceled by gate shutdown. The `azath_gate_last_successful_poll_timestamp` gauge uses no labels, is baselined at gate construction time for a configured gate, and stays 0 without a Telegram gate.
+- `/readyz` reports `gate_last_poll_age_seconds` when a Telegram gate is configured. It is observability only: the HTTP status still depends only on the master key check.
+- Startup announcements (`gate.telegram.announce_startup`, default `false`) are best-effort, sent at most once after listeners start, share the gate send path and concurrency limit, and alter no approval state.
 
 ## Deploy
 - `deploy/` contains deployment examples and installer scripts. `cmd/azath/synology_script_test.go` reads the shipped Synology helper to test per-share failure handling; preserve that coverage when changing the script.

@@ -34,6 +34,20 @@ groups:
           summary: Gate API error
           description: azath gate is experiencing external API errors.
 
+      - alert: AzathGatePollStale
+        expr: azath_gate_last_successful_poll_timestamp > 0 and time() - azath_gate_last_successful_poll_timestamp > 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Telegram gate poll stale
+          description: >
+            No successful Telegram getUpdates poll has completed for more than
+            10 minutes. Align the 600-second threshold with the configured
+            approval_ttl. Inspect azath logs and Telegram connectivity from the
+            host. Do not probe getUpdates directly; an out-of-band request
+            displaces the live long poll with HTTP 409 responses.
+
       - alert: AzathUnsealRateSpike
         expr: sum(rate(azath_unseal_total[5m])) > 1
         for: 5m

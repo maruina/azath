@@ -41,6 +41,32 @@ func TestValidate_Valid(t *testing.T) {
 	}
 }
 
+func TestValidate_AnnounceStartup(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		mutate func(*config.Config)
+		want   bool
+	}{
+		{name: "omitted yields false", mutate: func(_ *config.Config) {}, want: false},
+		{name: "true propagates", mutate: func(c *config.Config) { c.Gate.Telegram.AnnounceStartup = true }, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := validConfig()
+			tc.mutate(cfg)
+			vc, err := config.Validate(cfg)
+			if err != nil {
+				t.Fatalf("Validate returned error: %v", err)
+			}
+			if vc.TelegramAnnounceStartup != tc.want {
+				t.Errorf("TelegramAnnounceStartup = %v, want %v", vc.TelegramAnnounceStartup, tc.want)
+			}
+		})
+	}
+}
+
 func TestValidate_EmptyDevicesAllowed(t *testing.T) {
 	t.Parallel()
 	cfg := validConfig()

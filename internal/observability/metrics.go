@@ -25,6 +25,13 @@ type Metrics struct {
 	GateApprovals *prometheus.CounterVec
 	// GateAPIErrors counts external API errors per gate.
 	GateAPIErrors *prometheus.CounterVec
+	// GateLastSuccessfulPoll is the Unix timestamp in seconds of the last
+	// successful Telegram getUpdates poll, or the gate construction time until
+	// the first poll succeeds. It is zero when no Telegram gate is configured.
+	GateLastSuccessfulPoll prometheus.Gauge
+	// GatePollFailures counts failed Telegram getUpdates polls, excluding
+	// cancellation caused by gate shutdown.
+	GatePollFailures prometheus.Counter
 }
 
 // NewMetrics creates and registers all azath metrics on a fresh registry.
@@ -67,6 +74,14 @@ func NewMetrics() *Metrics {
 			Name: "azath_gate_api_errors_total",
 			Help: "Total external API errors per gate.",
 		}, []string{"gate"}),
+		GateLastSuccessfulPoll: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "azath_gate_last_successful_poll_timestamp",
+			Help: "Unix seconds of the last successful Telegram getUpdates poll; equals gate start time until the first success and is 0 without a Telegram gate.",
+		}),
+		GatePollFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "azath_gate_poll_failures_total",
+			Help: "Total failed Telegram getUpdates polls, excluding gate shutdown cancellation.",
+		}),
 	}
 
 	reg.MustRegister(
@@ -77,6 +92,8 @@ func NewMetrics() *Metrics {
 		m.MasterKeyLoaded,
 		m.GateApprovals,
 		m.GateAPIErrors,
+		m.GateLastSuccessfulPoll,
+		m.GatePollFailures,
 	)
 
 	return m

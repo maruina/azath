@@ -108,6 +108,121 @@ func TestReadyzHandler_NoChecks(t *testing.T) {
 	}
 }
 
+func TestReadyzHandler_DetailAppearsAlongsideStatus(t *testing.T) {
+	t.Parallel()
+	hc := observability.NewHealthChecker(nil)
+	hc.Register("check_a", func(_ context.Context) error { return nil })
+	hc.RegisterDetail("gate_last_poll_age_seconds", func(_ context.Context) (any, bool) {
+		return 1.5, true
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	hc.ReadyzHandler()(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200, got %d", rec.Code)
+	}
+	body := parseBody[map[string]any](t, rec)
+	if body["status"] != "ok" {
+		t.Errorf("status = %v, want ok", body["status"])
+	}
+	got, ok := body["gate_last_poll_age_seconds"].(float64)
+	if !ok || got != 1.5 {
+		t.Errorf("gate_last_poll_age_seconds = %v, want 1.5", body["gate_last_poll_age_seconds"])
+	}
+}
+
+func TestReadyzHandler_DisabledOrUnregisteredDetailAbsent(t *testing.T) {
+	t.Parallel()
+	hc := observability.NewHealthChecker(nil)
+	hc.Register("check_a", func(_ context.Context) error { return nil })
+	hc.RegisterDetail("disabled_detail", func(_ context.Context) (any, bool) {
+		return 42.0, false
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	hc.ReadyzHandler()(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200, got %d", rec.Code)
+	}
+	body := parseBody[map[string]any](t, rec)
+	if _, ok := body["disabled_detail"]; ok {
+		t.Error("disabled detail appeared in response")
+	}
+	if _, ok := body["unregistered_detail"]; ok {
+		t.Error("unregistered detail appeared in response")
+	}
+}
+
+func TestReadyzHandler_PanickingDetailOmittedAndLogged(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger, err := observability.NewLogger("debug", "json", observability.WithWriter(&buf))
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+	hc := observability.NewHealthChecker(logger)
+	hc.Register("check_a", func(_ context.Context) error { return nil })
+	hc.RegisterDetail("broken_detail", func(_ context.Context) (any, bool) {
+		panic("detail broke")
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	hc.ReadyzHandler()(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for panicking detail, got %d", rec.Code)
+	}
+	body := parseBody[map[string]any](t, rec)
+	if _, ok := body["broken_detail"]; ok {
+		t.Error("panicking detail appeared in response")
+	}
+	if body["status"] != "ok" {
+		t.Errorf("status = %v, want ok", body["status"])
+	}
+	if !strings.Contains(buf.String(), "health detail panicked") {
+		t.Errorf("expected panic in log output, got: %s", buf.String())
+	}
+}
+
+func TestReadyzHandler_LargeDetailDoesNotChangeStatus(t *testing.T) {
+	t.Parallel()
+	hc := observability.NewHealthChecker(nil)
+	hc.Register("check_a", func(_ context.Context) error { return nil })
+	hc.RegisterDetail("gate_last_poll_age_seconds", func(_ context.Context) (any, bool) {
+		return 86400.5, true
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	hc.ReadyzHandler()(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200 for large detail value, got %d", rec.Code)
+	}
+	body := parseBody[map[string]any](t, rec)
+	if got := body["gate_last_poll_age_seconds"]; got != 86400.5 {
+		t.Errorf("gate_last_poll_age_seconds = %v, want 86400.5", got)
+	}
+}
+
+func TestRegisterDetail_DuplicatePanics(t *testing.T) {
+	t.Parallel()
+	hc := observability.NewHealthChecker(nil)
+	hc.RegisterDetail("dup", func(_ context.Context) (any, bool) { return 1, true })
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Error("expected panic on duplicate detail, got none")
+		}
+	}()
+	hc.RegisterDetail("dup", func(_ context.Context) (any, bool) { return 1, true })
+}
+
 func TestRegister_DuplicatePanics(t *testing.T) {
 	t.Parallel()
 	hc := observability.NewHealthChecker(nil)

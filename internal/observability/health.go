@@ -17,11 +17,16 @@ import (
 // CheckFunc is a health check function. A non-nil error means the check failed.
 type CheckFunc func(ctx context.Context) error
 
+// DetailFunc supplies an observability-only JSON field for /readyz. The value
+// is included when enabled is true. Details never affect the HTTP status.
+type DetailFunc func(ctx context.Context) (value any, enabled bool)
+
 // HealthChecker manages named liveness and readiness checks.
 type HealthChecker struct {
-	mu     sync.RWMutex
-	checks map[string]CheckFunc
-	log    *slog.Logger
+	mu      sync.RWMutex
+	checks  map[string]CheckFunc
+	details map[string]DetailFunc
+	log     *slog.Logger
 }
 
 // NewHealthChecker creates an empty HealthChecker. Pass nil to discard log output.
@@ -29,7 +34,11 @@ func NewHealthChecker(logger *slog.Logger) *HealthChecker {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &HealthChecker{checks: make(map[string]CheckFunc), log: logger}
+	return &HealthChecker{
+		checks:  make(map[string]CheckFunc),
+		details: make(map[string]DetailFunc),
+		log:     logger,
+	}
 }
 
 // Register adds a named health check. Panics on duplicate name.
@@ -40,6 +49,18 @@ func (hc *HealthChecker) Register(name string, fn CheckFunc) {
 		panic(fmt.Sprintf("health check %q already registered", name))
 	}
 	hc.checks[name] = fn
+}
+
+// RegisterDetail adds a named observability-only field to the /readyz JSON
+// body. The field is omitted when its provider reports enabled=false or
+// panics. Panics on duplicate name.
+func (hc *HealthChecker) RegisterDetail(name string, fn DetailFunc) {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if _, exists := hc.details[name]; exists {
+		panic(fmt.Sprintf("health detail %q already registered", name))
+	}
+	hc.details[name] = fn
 }
 
 type healthResponse struct {
@@ -60,14 +81,17 @@ func (hc *HealthChecker) LivezHandler() http.HandlerFunc {
 // Returns 503 when no checks are registered (server not yet initialised)
 // or when any registered check fails.
 //
-// The response contains only a top-level status field. Check names and error
-// details are intentionally omitted to avoid leaking internal component
-// topology to external callers; full details are logged internally.
+// The status field and HTTP status depend only on registered checks. The body
+// also carries registered observability details, such as the Telegram gate poll
+// age, which never change the HTTP status. Check names and error details are
+// intentionally omitted to avoid leaking internal component topology to
+// external callers; full details are logged internally.
 func (hc *HealthChecker) ReadyzHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		hc.mu.RLock()
-		// Copy check map under lock; run checks without lock.
+		// Copy maps under lock; run checks and details without lock.
 		checks := maps.Clone(hc.checks)
+		details := maps.Clone(hc.details)
 		hc.mu.RUnlock()
 
 		// No checks registered means the server hasn't finished initialising.
@@ -101,10 +125,29 @@ func (hc *HealthChecker) ReadyzHandler() http.HandlerFunc {
 			status = http.StatusServiceUnavailable
 		}
 
+		body := map[string]any{"status": overall}
+		for name, fn := range details {
+			if value, ok := runDetail(r.Context(), hc.log, name, fn); ok {
+				body[name] = value
+			}
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(healthResponse{Status: overall})
+		_ = json.NewEncoder(w).Encode(body)
 	}
+}
+
+// runDetail executes a readiness detail provider and recovers from panics,
+// omitting the field on failure. Errors are logged internally only.
+func runDetail(ctx context.Context, logger *slog.Logger, name string, fn DetailFunc) (value any, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("health detail panicked", "detail", name, "panic", fmt.Sprintf("%v", r))
+			value, ok = nil, false
+		}
+	}()
+	return fn(ctx)
 }
 
 // runCheck executes fn and recovers from panics, turning them into failures.

@@ -38,6 +38,10 @@ type telegramGateConfig struct {
 // telegramAPIBase is the Telegram Bot API base URL.
 const telegramAPIBase = "https://api.telegram.org"
 
+// announceSendTimeout bounds one startup announcement send. Announcements are
+// best-effort and must not hold a send slot for the long-poll HTTP timeout.
+const announceSendTimeout = 10 * time.Second
+
 // Option configures a TelegramGate.
 type Option func(*TelegramGate)
 
@@ -79,6 +83,18 @@ func WithPromptRateLimit(interval time.Duration) Option {
 	return func(g *TelegramGate) { g.promptInterval = interval }
 }
 
+// WithPollCallbacks sets observers for Telegram long-poll outcomes without
+// coupling the gate to a metrics library. onSuccess receives the completion
+// time of a successful getUpdates call; onFailure is called once per failed
+// poll attempt that the gate shutdown did not cancel. Either callback may be
+// nil.
+func WithPollCallbacks(onSuccess func(time.Time), onFailure func()) Option {
+	return func(g *TelegramGate) {
+		g.onPollSuccess = onSuccess
+		g.onPollFailure = onFailure
+	}
+}
+
 // approvedCacheEntry tracks an approved device with its expiry time.
 type approvedCacheEntry struct {
 	expiresAt time.Time
@@ -104,8 +120,18 @@ type TelegramGate struct {
 	shutdown  context.CancelFunc
 	sendCtx   context.Context
 	closed    bool
+	announced bool
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+
+	// pollMu guards constructedAt and lastPollAt, which the poll goroutine
+	// updates while /readyz readers call LastPollAge.
+	pollMu        sync.RWMutex
+	constructedAt time.Time
+	lastPollAt    time.Time // zero until the first successful poll
+
+	onPollSuccess func(time.Time)
+	onPollFailure func()
 
 	// lastUpdateID tracks the highest update_id processed to avoid re-processing.
 	lastUpdateID int64
@@ -188,10 +214,11 @@ func NewTelegramGate(
 		httpClient: &http.Client{
 			Timeout: 40 * time.Second,
 		},
-		shutdown: cancel,
-		sendCtx:  ctx,
-		logger:   logger,
-		apiBase:  telegramAPIBase,
+		shutdown:      cancel,
+		sendCtx:       ctx,
+		logger:        logger,
+		apiBase:       telegramAPIBase,
+		constructedAt: time.Now(),
 	}
 
 	// Apply options before the polling goroutine starts so the first
@@ -205,6 +232,22 @@ func NewTelegramGate(
 	go g.pollLoop(ctx)
 
 	return g, nil
+}
+
+// LastPollAge returns the time since the last successful getUpdates poll, or
+// the time since gate construction when no poll has succeeded yet. It is safe
+// to call concurrently with the poll goroutine. The zero gate returns 0.
+func (g *TelegramGate) LastPollAge() time.Duration {
+	g.pollMu.RLock()
+	base := g.lastPollAt
+	if base.IsZero() {
+		base = g.constructedAt
+	}
+	g.pollMu.RUnlock()
+	if base.IsZero() {
+		return 0
+	}
+	return time.Since(base)
 }
 
 // Check waits for device approval, cancellation, or the approval deadline.
@@ -395,6 +438,13 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 		"reply_markup": keyboard,
 	}
 
+	return g.sendMessage(ctx, params)
+}
+
+// sendMessage sends one Telegram sendMessage request and checks the ok flag.
+// It bounds the response read to 64 KiB and redacts transport errors so the
+// bot token cannot leak into logs.
+func (g *TelegramGate) sendMessage(ctx context.Context, params map[string]any) error {
 	body, err := json.Marshal(params)
 	if err != nil {
 		return fmt.Errorf("marshaling params: %w", err)
@@ -430,6 +480,55 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 	return nil
 }
 
+// AnnounceStartup sends one best-effort startup message to the configured
+// chat. It returns immediately after launching at most one asynchronous send;
+// send failures are logged as warnings and never alter approval state. The
+// message carries the gate server name and the supplied startup values, with
+// no inline keyboard.
+func (g *TelegramGate) AnnounceStartup(version, keySource string, mlockAddrLocked bool) {
+	text := fmt.Sprintf(
+		"🔐 Azath started\n\n"+
+			"Server: %s\n"+
+			"Version: %s\n"+
+			"Key source: %s\n"+
+			"mlock_addr_locked: %t",
+		g.cfg.serverName,
+		version,
+		keySource,
+		mlockAddrLocked,
+	)
+
+	g.mu.Lock()
+	if g.closed || g.sendCtx == nil || g.announced {
+		g.mu.Unlock()
+		return
+	}
+	select {
+	case g.sends <- struct{}{}:
+	default:
+		g.mu.Unlock()
+		g.logger.Warn("gate: startup announcement skipped: send concurrency limit reached")
+		return
+	}
+	g.announced = true
+	sendCtx, cancel := context.WithTimeout(g.sendCtx, announceSendTimeout)
+	g.wg.Add(1)
+	g.mu.Unlock()
+
+	params := map[string]any{
+		"chat_id": g.cfg.chatID,
+		"text":    text,
+	}
+	go func() {
+		defer g.wg.Done()
+		defer cancel()
+		defer func() { <-g.sends }()
+		if err := g.sendMessage(sendCtx, params); err != nil {
+			g.logger.Warn("gate: startup announcement failed", "error", err)
+		}
+	}()
+}
+
 // pollLoop runs the Telegram getUpdates long-polling loop.
 func (g *TelegramGate) pollLoop(ctx context.Context) {
 	defer g.wg.Done()
@@ -442,6 +541,10 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 		}
 
 		if err := g.getUpdates(ctx); err != nil {
+			// Shutdown cancels the in-flight long poll; that is not a poll failure.
+			if ctx.Err() == nil {
+				g.recordPollFailure()
+			}
 			// On error, wait before retrying to avoid tight loops. Log so that
 			// an unreachable Telegram API is observable; Check still fails closed.
 			g.logger.ErrorContext(ctx, "gate: getUpdates failed", "error", err)
@@ -452,6 +555,7 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 			}
 			continue
 		}
+		g.recordPollSuccess(time.Now())
 
 		// Small delay between polls to avoid hammering the API.
 		select {
@@ -459,6 +563,24 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 			return
 		case <-time.After(1 * time.Second):
 		}
+	}
+}
+
+// recordPollSuccess stores the last successful poll time and notifies the
+// success observer.
+func (g *TelegramGate) recordPollSuccess(at time.Time) {
+	g.pollMu.Lock()
+	g.lastPollAt = at
+	g.pollMu.Unlock()
+	if g.onPollSuccess != nil {
+		g.onPollSuccess(at)
+	}
+}
+
+// recordPollFailure notifies the failure observer once for a failed poll.
+func (g *TelegramGate) recordPollFailure() {
+	if g.onPollFailure != nil {
+		g.onPollFailure()
 	}
 }
 

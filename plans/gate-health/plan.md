@@ -1,10 +1,12 @@
 # Telegram Gate Health Implementation Plan
 
-> Steps use checkbox (`- [ ]`) syntax for tracking.
+> Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Expose whether the Telegram approval poll loop is alive through Prometheus metrics, an observability-only `/readyz` field, and an optional best-effort startup notification.
 **Out of Scope:** A separate `gatez` endpoint, folding Telegram health into the `/readyz` HTTP status or Kubernetes readiness decision, changes to Unseal fail-closed behavior or approval decisions, startup notifications through any channel other than the existing Telegram gate, and changes to the bot API probing model.
 **Skills loaded and used:** skill-loader, codebase-research, learning-lookup, feature-worktree, write, go-best-practices (via skill-loader routing for Go work), diataxis (docs alignment). Learning lookup against `Datadog/Learnings.md` (terms: telegram, metrics, prometheus, readiness, health) returned only unrelated distributed-systems sections; no material advisory guidance applied.
+
+**Execution writer:** opencode-go/deepseek-v4.1-flash
 
 ## Background
 
@@ -69,20 +71,20 @@ Confirmed code facts:
 
 Files: `internal/observability/metrics.go`, `internal/observability/metrics_test.go`, `internal/gate/telegram.go`, new or extended gate tests, `cmd/azath/serve.go`, `cmd/azath/serve_test.go`.
 
-- [ ] Add `GateLastSuccessfulPoll prometheus.Gauge` with metric name `azath_gate_last_successful_poll_timestamp` and help text that states Unix seconds and the gate start baseline, and `GatePollFailures prometheus.Counter` with metric name `azath_gate_poll_failures_total`. Register both in `NewMetrics`. Add both names to the registration test.
-- [ ] Give `TelegramGate` a way to receive poll outcome callbacks from `serve` without importing Prometheus into `internal/gate`. The callbacks must be safe to call from the poll goroutine and nil-safe when not configured. Record success with the completion time when `getUpdates` returns nil. Record failure once per failed poll attempt only when the gate context is not canceled.
-- [ ] In `serve`, wire the gate callbacks to `metrics.GateLastSuccessfulPoll.Set(float64(t.Unix()))` and `metrics.GatePollFailures.Inc()`. When a Telegram gate is created, initialize the gauge to the current Unix time so a configured gate has a nonzero baseline from startup; leave it at zero when no gate is configured.
-- [ ] Gate tests: a stub returning `{"ok":true,"result":[]}` invokes the success callback with a timestamp near now; a stub returning HTTP 500 invokes the failure callback; a stub that blocks `getUpdates` until `Close` increments no failure on cancellation. Keep tests bounded with existing `waitFor` style and `t.Cleanup(g.Close)`.
-- [ ] Serve test: boot `runServe` in dev mode against a stub Telegram endpoint that returns success and scrape `/metrics` until `azath_gate_last_successful_poll_timestamp` is greater than zero. Run a second case with a stub returning HTTP 500 and assert `azath_gate_poll_failures_total` becomes at least 1. Reuse the bounded boot/shutdown pattern from `TestServeCmd_DevModeBootAndShutdown`.
-- [ ] `go test ./internal/observability/... ./internal/gate/... ./cmd/azath/... -race -count=1` passes.
+- [x] Add `GateLastSuccessfulPoll prometheus.Gauge` with metric name `azath_gate_last_successful_poll_timestamp` and help text that states Unix seconds and the gate start baseline, and `GatePollFailures prometheus.Counter` with metric name `azath_gate_poll_failures_total`. Register both in `NewMetrics`. Add both names to the registration test.
+- [x] Give `TelegramGate` a way to receive poll outcome callbacks from `serve` without importing Prometheus into `internal/gate`. The callbacks must be safe to call from the poll goroutine and nil-safe when not configured. Record success with the completion time when `getUpdates` returns nil. Record failure once per failed poll attempt only when the gate context is not canceled.
+- [x] In `serve`, wire the gate callbacks to `metrics.GateLastSuccessfulPoll.Set(float64(t.Unix()))` and `metrics.GatePollFailures.Inc()`. When a Telegram gate is created, initialize the gauge to the current Unix time so a configured gate has a nonzero baseline from startup; leave it at zero when no gate is configured.
+- [x] Gate tests: a stub returning `{"ok":true,"result":[]}` invokes the success callback with a timestamp near now; a stub returning HTTP 500 invokes the failure callback; a stub that blocks `getUpdates` until `Close` increments no failure on cancellation. Keep tests bounded with existing `waitFor` style and `t.Cleanup(g.Close)`.
+- [x] Serve test: boot `runServe` in dev mode against a stub Telegram endpoint that returns success and scrape `/metrics` until `azath_gate_last_successful_poll_timestamp` is greater than zero. Run a second case with a stub returning HTTP 500 and assert `azath_gate_poll_failures_total` becomes at least 1. Reuse the bounded boot/shutdown pattern from `TestServeCmd_DevModeBootAndShutdown`.
+- [x] `go test ./internal/observability/... ./internal/gate/... ./cmd/azath/... -race -count=1` passes.
 
 ### Task 2: Add the stale-poll alert rule
 
 Files: `alerts/azath.yml`, `alerts/alerts_test.go`.
 
-- [ ] Add `AzathGatePollStale` to the `azath` rule group. Use the exact expression `azath_gate_last_successful_poll_timestamp > 0 and time() - azath_gate_last_successful_poll_timestamp > 600`, `for: 1m`, and severity `warning`. The description must state that the threshold should match the configured `approval_ttl` and that operators must not probe `getUpdates` directly.
-- [ ] Add `AzathGatePollStale` to `TestAlertRules_ExpectedAlerts` and add a focused expression assertion that the rule references the new gauge and has a zero-timestamp guard.
-- [ ] `go test ./alerts/... -count=1` passes.
+- [x] Add `AzathGatePollStale` to the `azath` rule group. Use the exact expression `azath_gate_last_successful_poll_timestamp > 0 and time() - azath_gate_last_successful_poll_timestamp > 600`, `for: 1m`, and severity `warning`. The description must state that the threshold should match the configured `approval_ttl` and that operators must not probe `getUpdates` directly.
+- [x] Add `AzathGatePollStale` to `TestAlertRules_ExpectedAlerts` and add a focused expression assertion that the rule references the new gauge and has a zero-timestamp guard.
+- [x] `go test ./alerts/... -count=1` passes.
 
 ## Slice 2: Readyz gate poll age
 
@@ -90,14 +92,14 @@ Files: `alerts/azath.yml`, `alerts/alerts_test.go`.
 
 Files: `internal/gate/telegram.go`, gate tests, `internal/observability/health.go`, `internal/observability/health_test.go`, `cmd/azath/serve.go`, `cmd/azath/serve_test.go`.
 
-- [ ] Record gate construction time and last successful poll time in `TelegramGate` under synchronization that also remains race-free while the poll goroutine updates and `/readyz` reads. Add a method that returns the age from the last successful poll, or from gate construction time when no poll has succeeded yet.
-- [ ] Extend `HealthChecker` with one readiness-detail registration point for observability-only JSON fields. A detail provider returns a value and an enabled flag; the readyz handler merges enabled fields into the existing JSON object. A disabled or panicking provider omits its field and logs the failure, and the HTTP status remains determined only by registered checks. Keep the existing guarantee that check names and errors never appear in the response.
-- [ ] In `serve`, register the detail `gate_last_poll_age_seconds` only when a Telegram gate is configured. Its value is the gate age in seconds as a JSON number. Update the `ReadyzHandler` comment to name this intentional observability field.
-- [ ] Gate tests: before a successful poll, age measures from construction; after setting a synthetic last-success time five seconds in the past, age is approximately five seconds; concurrent reads and poll updates pass `go test -race`.
-- [ ] Health tests: a registered detail appears alongside `status`; an unregistered or disabled detail is absent; a panicking detail is omitted and logged without changing a 200 status; a valid large age value does not change the 200 status.
-- [ ] Serve test: with a Telegram stub returning success, GET `/readyz` and assert status 200 plus a numeric `gate_last_poll_age_seconds` field. Keep the existing master-key readiness behavior unchanged.
-- [ ] Update the `/readyz` description in `docs/reference/runtime.md` and the deployment verification section in `docs/runbooks/deploy-lan-vps.md`: the field reports gate poll age for operators, does not test Telegram as a readiness decision, and avoids out-of-band Telegram probes.
-- [ ] `go test ./internal/gate/... ./internal/observability/... ./cmd/azath/... -race -count=1` passes.
+- [x] Record gate construction time and last successful poll time in `TelegramGate` under synchronization that also remains race-free while the poll goroutine updates and `/readyz` reads. Add a method that returns the age from the last successful poll, or from gate construction time when no poll has succeeded yet.
+- [x] Extend `HealthChecker` with one readiness-detail registration point for observability-only JSON fields. A detail provider returns a value and an enabled flag; the readyz handler merges enabled fields into the existing JSON object. A disabled or panicking provider omits its field and logs the failure, and the HTTP status remains determined only by registered checks. Keep the existing guarantee that check names and errors never appear in the response.
+- [x] In `serve`, register the detail `gate_last_poll_age_seconds` only when a Telegram gate is configured. Its value is the gate age in seconds as a JSON number. Update the `ReadyzHandler` comment to name this intentional observability field.
+- [x] Gate tests: before a successful poll, age measures from construction; after setting a synthetic last-success time five seconds in the past, age is approximately five seconds; concurrent reads and poll updates pass `go test -race`.
+- [x] Health tests: a registered detail appears alongside `status`; an unregistered or disabled detail is absent; a panicking detail is omitted and logged without changing a 200 status; a valid large age value does not change the 200 status.
+- [x] Serve test: with a Telegram stub returning success, GET `/readyz` and assert status 200 plus a numeric `gate_last_poll_age_seconds` field. Keep the existing master-key readiness behavior unchanged.
+- [x] Update the `/readyz` description in `docs/reference/runtime.md` and the deployment verification section in `docs/runbooks/deploy-lan-vps.md`: the field reports gate poll age for operators, does not test Telegram as a readiness decision, and avoids out-of-band Telegram probes.
+- [x] `go test ./internal/gate/... ./internal/observability/... ./cmd/azath/... -race -count=1` passes.
 
 ## Slice 3: Optional startup notification
 
@@ -105,29 +107,29 @@ Files: `internal/gate/telegram.go`, gate tests, `internal/observability/health.g
 
 Files: `internal/config/config.go`, `internal/config/validate.go`, config tests.
 
-- [ ] Add `AnnounceStartup bool \`yaml:"announce_startup,omitempty"\`` to `TelegramGateConfig` and a corresponding boolean field to `ValidatedConfig`. Set the validated field from `gate.telegram.announce_startup` in `validateGate`. Missing configuration must yield false.
-- [ ] Table tests cover: omitted key yields false; `announce_startup: true` yields true; a non-boolean value is rejected by YAML decoding; an unknown key under `gate.telegram` is still rejected.
-- [ ] `go test ./internal/config/... -race -count=1` passes.
+- [x] Add `AnnounceStartup bool \`yaml:"announce_startup,omitempty"\`` to `TelegramGateConfig` and a corresponding boolean field to `ValidatedConfig`. Set the validated field from `gate.telegram.announce_startup` in `validateGate`. Missing configuration must yield false.
+- [x] Table tests cover: omitted key yields false; `announce_startup: true` yields true; a non-boolean value is rejected by YAML decoding; an unknown key under `gate.telegram` is still rejected.
+- [x] `go test ./internal/config/... -race -count=1` passes.
 
 ### Task 5: Send one best-effort startup message from the Telegram gate
 
 Files: `internal/gate/telegram.go`, gate tests, `cmd/azath/serve.go`, `cmd/azath/serve_test.go`.
 
-- [ ] Extract the existing Telegram `sendMessage` HTTP request, response bound, and error handling into an internal helper used by both approval prompts and announcements. Preserve the existing request contract, 64 KiB response bound, redacted transport errors, and no token logging.
-- [ ] Add a concrete `AnnounceStartup` method on `TelegramGate` that takes version, key source, and `mlock_addr_locked`, and builds text containing the gate server name and those three values. It must launch at most one asynchronous send, return immediately, skip if the gate is closed, acquire the existing `sends` concurrency slot without blocking or dropping another send, and use a context bounded by shutdown and a short send timeout. Failures log a warning and never return to `serve` or alter approval state.
-- [ ] Test the shared send helper and announcement: a stub receives one `sendMessage` to the configured chat with the four fields and no inline keyboard; a stub returning HTTP 500 causes a warning log and no error to the caller, and a later `Check` still succeeds; a stub blocking `sendMessage` proves `AnnounceStartup` returns before the response and `Close` cancels the request promptly. Update the existing fake Telegram stub so it tolerates a message with no `reply_markup`.
-- [ ] In `serve`, after the listeners start and the startup log is emitted, call `AnnounceStartup` only when the validated config enables it. Pass `version`, `string(cfg.MasterKey.Source)`, and `mlocked`. Keep the existing `gate.Gate` interface unchanged; keep a concrete `*gate.TelegramGate` reference for the call.
-- [ ] Serve test: boot in dev mode with `announce_startup: true` and a stub Telegram endpoint; wait for a captured `sendMessage` body containing the server name, version value, `file`, and `false`. Add a slow-send variant that confirms the gRPC listener and `/readyz` respond before the announcement response completes.
-- [ ] `go test ./internal/gate/... ./cmd/azath/... -race -count=1` passes.
+- [x] Extract the existing Telegram `sendMessage` HTTP request, response bound, and error handling into an internal helper used by both approval prompts and announcements. Preserve the existing request contract, 64 KiB response bound, redacted transport errors, and no token logging.
+- [x] Add a concrete `AnnounceStartup` method on `TelegramGate` that takes version, key source, and `mlock_addr_locked`, and builds text containing the gate server name and those three values. It must launch at most one asynchronous send, return immediately, skip if the gate is closed, acquire the existing `sends` concurrency slot without blocking or dropping another send, and use a context bounded by shutdown and a short send timeout. Failures log a warning and never return to `serve` or alter approval state.
+- [x] Test the shared send helper and announcement: a stub receives one `sendMessage` to the configured chat with the four fields and no inline keyboard; a stub returning HTTP 500 causes a warning log and no error to the caller, and a later `Check` still succeeds; a stub blocking `sendMessage` proves `AnnounceStartup` returns before the response and `Close` cancels the request promptly. Update the existing fake Telegram stub so it tolerates a message with no `reply_markup`.
+- [x] In `serve`, after the listeners start and the startup log is emitted, call `AnnounceStartup` only when the validated config enables it. Pass `version`, `string(cfg.MasterKey.Source)`, and `mlocked`. Keep the existing `gate.Gate` interface unchanged; keep a concrete `*gate.TelegramGate` reference for the call.
+- [x] Serve test: boot in dev mode with `announce_startup: true` and a stub Telegram endpoint; wait for a captured `sendMessage` body containing the server name, version value, `file`, and `false`. Add a slow-send variant that confirms the gRPC listener and `/readyz` respond before the announcement response completes.
+- [x] `go test ./internal/gate/... ./cmd/azath/... -race -count=1` passes.
 
 ### Task 6: Update documentation and `AGENTS.md`
 
 Files: `docs/reference/runtime.md`, `docs/runbooks/deploy-lan-vps.md`, `AGENTS.md`.
 
-- [ ] In `docs/reference/runtime.md`, document both poll metrics, the gate start baseline and zero value for unconfigured gates, the non-readiness semantics of `gate_last_poll_age_seconds`, and `gate.telegram.announce_startup` with default false and best-effort behavior.
-- [ ] In `docs/runbooks/deploy-lan-vps.md`, replace the statement that `/readyz` gives no live Telegram signal with instructions to inspect `gate_last_poll_age_seconds` and the poll metrics, and document the optional startup announcement. Keep the rule that operators do not issue direct `getUpdates` probes.
-- [ ] In `AGENTS.md` under Telegram gate requirements, record that poll metrics count non-cancellation failures, `/readyz` reports gate age without changing the readiness status, and startup announcements are best-effort and share the gate send path. Note that the poll gauge uses no labels.
-- [ ] Review documentation changes with `make test` and `make lint`.
+- [x] In `docs/reference/runtime.md`, document both poll metrics, the gate start baseline and zero value for unconfigured gates, the non-readiness semantics of `gate_last_poll_age_seconds`, and `gate.telegram.announce_startup` with default false and best-effort behavior.
+- [x] In `docs/runbooks/deploy-lan-vps.md`, replace the statement that `/readyz` gives no live Telegram signal with instructions to inspect `gate_last_poll_age_seconds` and the poll metrics, and document the optional startup announcement. Keep the rule that operators do not issue direct `getUpdates` probes.
+- [x] In `AGENTS.md` under Telegram gate requirements, record that poll metrics count non-cancellation failures, `/readyz` reports gate age without changing the readiness status, and startup announcements are best-effort and share the gate send path. Note that the poll gauge uses no labels.
+- [x] Review documentation changes with `make test` and `make lint`.
 
 ## Verification
 
@@ -141,3 +143,6 @@ Run from the feature worktree:
 ## Post-publication validation
 
 - Operator: after the PR merges and the LAN server is redeployed, verify `curl http://127.0.0.1:9090/readyz` includes a numeric `gate_last_poll_age_seconds`, verify Prometheus shows `azath_gate_last_successful_poll_timestamp` advancing and `azath_gate_poll_failures_total` stable, and verify the `AzathGatePollStale` alert loads with a threshold aligned to the server's configured `approval_ttl`. This check blocks closing issue #50 as verified; expected evidence is the recorded `/readyz` output and Prometheus query results without any direct `getUpdates` probe.
+
+## Learning candidates
+- 2026-06-12: An httptest handler that blocks on `r.Context().Done()` with an unread request body never observes client disconnect, so it hung on server close; gate send-cancellation tests use a custom `http.RoundTripper` like `internal/gate/telegram_regression_test.go` instead — evidence: `internal/gate/announce_test.go` `TestAnnounceStartupReturnsBeforeSendAndCloseCancels`, `go test ./internal/gate/... -race -count=1`.
