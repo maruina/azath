@@ -849,51 +849,31 @@ func (g *TelegramGate) applyCallback(data callbackData, qctx callbackQueryContex
 			}
 			g.finishPendingLocked(pending, decision)
 		}
-		expiresAt := created.Add(g.cfg.approvalTTL)
+		answerLabel, logMessage := "Request no longer pending", "gate: unseal denied"
+		outcomePrefix := "Request no longer pending"
 		switch {
 		case data.Action == "approve":
-			prefix := fmt.Sprintf("Approved at %s UTC", now.UTC().Format("15:04"))
-			outcome, fallback := callbackOutcomeTexts(prefix, resolvedName)
-			g.recordDecisionLocked(key, decisionRecord{
-				outcome:         outcome,
-				outcomeFallback: fallback,
-				name:            resolvedName,
-				expiresAt:       expiresAt,
-			})
-			g.setApprovalCacheLocked(uuidStr, now)
-			g.logger.InfoContext(context.Background(), "gate: unseal approved",
-				"device_uuid", uuidStr, "device_name", resolvedName)
-			feedback.answer = formatCallbackAnswer("Approved ✓", resolvedName)
-			feedback.outcome = outcome
-			feedback.outcomeFallback = fallback
+			outcomePrefix = fmt.Sprintf("Approved at %s UTC", now.UTC().Format("15:04"))
+			answerLabel, logMessage = "Approved ✓", "gate: unseal approved"
 		case matched:
-			prefix := fmt.Sprintf("Denied at %s UTC", now.UTC().Format("15:04"))
-			outcome, fallback := callbackOutcomeTexts(prefix, resolvedName)
-			g.recordDecisionLocked(key, decisionRecord{
-				outcome:         outcome,
-				outcomeFallback: fallback,
-				name:            resolvedName,
-				expiresAt:       expiresAt,
-			})
-			g.logger.InfoContext(context.Background(), "gate: unseal denied",
-				"device_uuid", uuidStr, "device_name", resolvedName)
-			feedback.answer = formatCallbackAnswer("Denied ✗", resolvedName)
-			feedback.outcome = outcome
-			feedback.outcomeFallback = fallback
-		default:
-			outcome, fallback := callbackOutcomeTexts("Request no longer pending", resolvedName)
-			g.recordDecisionLocked(key, decisionRecord{
-				outcome:         outcome,
-				outcomeFallback: fallback,
-				name:            resolvedName,
-				expiresAt:       expiresAt,
-			})
-			g.logger.InfoContext(context.Background(), "gate: unseal denied",
-				"device_uuid", uuidStr, "device_name", resolvedName)
-			feedback.answer = formatCallbackAnswer("Request no longer pending", resolvedName)
-			feedback.outcome = outcome
-			feedback.outcomeFallback = fallback
+			outcomePrefix = fmt.Sprintf("Denied at %s UTC", now.UTC().Format("15:04"))
+			answerLabel = "Denied ✗"
 		}
+		outcome, fallback := callbackOutcomeTexts(outcomePrefix, resolvedName)
+		g.recordDecisionLocked(key, decisionRecord{
+			outcome:         outcome,
+			outcomeFallback: fallback,
+			name:            resolvedName,
+			expiresAt:       created.Add(g.cfg.approvalTTL),
+		})
+		if data.Action == "approve" {
+			g.setApprovalCacheLocked(uuidStr, now)
+		}
+		g.logger.InfoContext(context.Background(), logMessage,
+			"device_uuid", uuidStr, "device_name", resolvedName)
+		feedback.answer = formatCallbackAnswer(answerLabel, resolvedName)
+		feedback.outcome = outcome
+		feedback.outcomeFallback = fallback
 	}
 
 	launch, ok := g.prepareCallbackFeedbackLocked(feedback)

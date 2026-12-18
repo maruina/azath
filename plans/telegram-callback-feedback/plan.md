@@ -125,6 +125,7 @@ Run from the feature worktree:
 - Callback answers and prompt edits share the send semaphore through non-blocking acquisition, use a 10-second timeout per request, join the gate wait group under the mutex, and log warnings on failures, dropped slots, or limit-skipped edits. Oversized device names are omitted from answers/outcomes; an edit over 4096 runes is skipped.
 - Verification run in the worktree: `make test` (all packages pass, race), `make lint` (`go vet` and `golangci-lint` report 0 issues), `docker build -f tests/docker/Dockerfile -t azath-docker-e2e .` and `docker run --rm --network none azath-docker-e2e` (`TestDockerUnlock` passes with callback feedback assertions).
 - Confirmed no client-config, KMS protocol, share-name, metric, or deployment documentation changes are needed. No new learning candidates: execution matched the plan assumptions.
+- Simplify pass: collapsed the three repeated `recordDecisionLocked`/feedback blocks in `applyCallback` into one linear section with a label-and-prefix switch; operation order within the locked section is unchanged. `make test`, `make lint`, and the Docker E2E suite all pass.
 
 ## Learning candidates
 
