@@ -1,10 +1,12 @@
 # Telegram Callback Feedback Implementation Plan
 
-> Steps use checkbox (`- [ ]`) syntax for tracking.
+> Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Answer Telegram approval callbacks, edit prompts to show their outcome, and use configured device names in callback outcomes and logs.
 **Out of Scope:** Share names and client-supplied share metadata; KMS protocol changes; changes to approval authority, gate configuration, approval-cache scope, or new metrics.
 **Skills loaded and used:** skill-loader, go-best-practices, codebase-research, learning-lookup (no relevant sections), write, feature-worktree
+
+**Execution writer:** opencode-go/deepseek-v4.1-flash
 
 ## Scope
 
@@ -65,34 +67,34 @@ Outcome text includes the resolved device name, such as `Approved at 18:14 UTC Â
 
 ### Task 1: Extend the Telegram API helper and callback update parsing
 
-- [ ] Update `getUpdates` callback parsing in `internal/gate/telegram.go` to retain the callback query ID, message ID, and message text. Preserve the 1 MiB update response bound and existing authorization checks.
-- [ ] Generalize the Telegram HTTP request helper so `sendMessage`, `answerCallbackQuery`, and `editMessageText` share the same request creation, bot-token URL handling, 64 KiB response bound, `ok` decoding, HTTP status handling, and redacted transport errors. Do not log request bodies, callback data, or message text.
-- [ ] Separate callback signature verification from expiry classification so the gate can distinguish a valid signed expired callback from malformed or tampered data.
-- [ ] Update all gate test stubs that treat unknown Telegram paths as `getUpdates` to handle `/answerCallbackQuery` and `/editMessageText` explicitly and record their payloads. Include message ID and text in callback updates.
-- [ ] Run `go test ./internal/gate/... -race -count=1`.
+- [x] Update `getUpdates` callback parsing in `internal/gate/telegram.go` to retain the callback query ID, message ID, and message text. Preserve the 1 MiB update response bound and existing authorization checks.
+- [x] Generalize the Telegram HTTP request helper so `sendMessage`, `answerCallbackQuery`, and `editMessageText` share the same request creation, bot-token URL handling, 64 KiB response bound, `ok` decoding, HTTP status handling, and redacted transport errors. Do not log request bodies, callback data, or message text.
+- [x] Separate callback signature verification from expiry classification so the gate can distinguish a valid signed expired callback from malformed or tampered data.
+- [x] Update all gate test stubs that treat unknown Telegram paths as `getUpdates` to handle `/answerCallbackQuery` and `/editMessageText` explicitly and record their payloads. Include message ID and text in callback updates.
+- [x] Run `go test ./internal/gate/... -race -count=1`.
 
 ### Task 2: Add device-name lookup and callback feedback processing
 
-- [ ] Add a gate option that accepts a read-only canonical UUID to device-name map, copy the map at construction, and use it to resolve callback names without mutating config-owned data. Existing gate tests without a lookup keep the UUID-prefix fallback.
-- [ ] Implement callback processing for the behavior contract: decide pending, bounded decision history, and cache changes under the mutex, resolve the device name from the configured lookup or the matching pending request, and launch callback notifications outside the mutex. Record a decision entry for every applied approve or deny decision, including late approvals, keyed by canonical UUID and callback timestamp with the outcome and callback expiry. Prune expired entries, bound the map at `maxTrackedDevices`, and evict the earliest-expiring entry when full. A duplicate callback matching a recorded decision must not recreate or extend the approval cache, even after cache expiry, and a late approval must not overwrite an existing unexpired cache entry.
-- [ ] Make `answerCallbackQuery` and `editMessageText` best-effort with the shared send semaphore, nonblocking slot acquisition, a bounded send timeout, and wait-group accounting that completes under the gate mutex before `Close` can zero secrets. An edit uses the callback message ID, configured chat ID, the callback message text plus the outcome, and `reply_markup` with an empty `inline_keyboard`. Replace an existing outcome suffix rather than appending a duplicate. Skip the edit when signed data is invalid or message fields are absent, and keep answer and edit text within Telegram's limits.
-- [ ] Preserve late approval for an undecided request when no pending request exists. Do not refresh, recreate, or extend the approval-cache expiry for repeated or previously decided callbacks, and do not let stale callbacks alter a replacement pending request.
-- [ ] Replace UUID-prefix approval log names with the resolved device name for matching, late, and cache-hit callbacks where a name is known. Do not write a fresh `gate: unseal approved` log for an ignored stale or duplicate callback.
-- [ ] Add table and focused gate tests for every callback contract row, prompt edit contents, idempotent outcome replacement, keyboard removal, answer and edit text limits, name resolution and fallback, cache-expiry preservation and post-expiry duplicate rejection, decision-history pruning and bound, stale replacement isolation, failure/slow/dropped notifications, shutdown drain, response bounds, and transport error redaction. Keep existing callback rejection, cancellation, timeout, rate-limit, waiter-limit, and announce tests passing.
-- [ ] Run `go test ./internal/gate/... -race -count=1`.
+- [x] Add a gate option that accepts a read-only canonical UUID to device-name map, copy the map at construction, and use it to resolve callback names without mutating config-owned data. Existing gate tests without a lookup keep the UUID-prefix fallback.
+- [x] Implement callback processing for the behavior contract: decide pending, bounded decision history, and cache changes under the mutex, resolve the device name from the configured lookup or the matching pending request, and launch callback notifications outside the mutex. Record a decision entry for every applied approve or deny decision, including late approvals, keyed by canonical UUID and callback timestamp with the outcome and callback expiry. Prune expired entries, bound the map at `maxTrackedDevices`, and evict the earliest-expiring entry when full. A duplicate callback matching a recorded decision must not recreate or extend the approval cache, even after cache expiry, and a late approval must not overwrite an existing unexpired cache entry.
+- [x] Make `answerCallbackQuery` and `editMessageText` best-effort with the shared send semaphore, nonblocking slot acquisition, a bounded send timeout, and wait-group accounting that completes under the gate mutex before `Close` can zero secrets. An edit uses the callback message ID, configured chat ID, the callback message text plus the outcome, and `reply_markup` with an empty `inline_keyboard`. Replace an existing outcome suffix rather than appending a duplicate. Skip the edit when signed data is invalid or message fields are absent, and keep answer and edit text within Telegram's limits.
+- [x] Preserve late approval for an undecided request when no pending request exists. Do not refresh, recreate, or extend the approval-cache expiry for repeated or previously decided callbacks, and do not let stale callbacks alter a replacement pending request.
+- [x] Replace UUID-prefix approval log names with the resolved device name for matching, late, and cache-hit callbacks where a name is known. Do not write a fresh `gate: unseal approved` log for an ignored stale or duplicate callback.
+- [x] Add table and focused gate tests for every callback contract row, prompt edit contents, idempotent outcome replacement, keyboard removal, answer and edit text limits, name resolution and fallback, cache-expiry preservation and post-expiry duplicate rejection, decision-history pruning and bound, stale replacement isolation, failure/slow/dropped notifications, shutdown drain, response bounds, and transport error redaction. Keep existing callback rejection, cancellation, timeout, rate-limit, waiter-limit, and announce tests passing.
+- [x] Run `go test ./internal/gate/... -race -count=1`.
 
 ### Task 3: Wire the configured device lookup in `serve` and extend Docker E2E
 
-- [ ] In `cmd/azath/serve.go`, build the canonical UUID to device-name map from the same validated `devices[]` entries used by the KMS server and pass it to `gate.NewTelegramGate` when a Telegram gate is configured. Keep the existing `gate.Gate` interface unchanged. The Docker E2E assertion in this task verifies this serve wiring through a configured device; do not add a duplicate serve harness.
-- [ ] In `tests/docker/e2e_test.go`, extend the Telegram stub to accept `/answerCallbackQuery` and `/editMessageText`, include message ID and message text in callback updates, and record answer and edit payloads. Assert that approve and deny callbacks answer and edit the prompt with the configured device name, a repeated approve answers `Already decided` without extending the approval cache, and hostile wrong-user and wrong-chat callbacks produce no answer or edit. Keep the stub's 64-byte callback-data limit, bounded waits, disposable credentials, and process cleanup.
-- [ ] Run `go test ./cmd/azath/... -race -count=1` and the Docker E2E commands in Verification.
+- [x] In `cmd/azath/serve.go`, build the canonical UUID to device-name map from the same validated `devices[]` entries used by the KMS server and pass it to `gate.NewTelegramGate` when a Telegram gate is configured. Keep the existing `gate.Gate` interface unchanged. The Docker E2E assertion in this task verifies this serve wiring through a configured device; do not add a duplicate serve harness.
+- [x] In `tests/docker/e2e_test.go`, extend the Telegram stub to accept `/answerCallbackQuery` and `/editMessageText`, include message ID and message text in callback updates, and record answer and edit payloads. Assert that approve and deny callbacks answer and edit the prompt with the configured device name, a repeated approve answers `Already decided` without extending the approval cache, and hostile wrong-user and wrong-chat callbacks produce no answer or edit. Keep the stub's 64-byte callback-data limit, bounded waits, disposable credentials, and process cleanup.
+- [x] Run `go test ./cmd/azath/... -race -count=1` and the Docker E2E commands in Verification.
 
 ### Task 4: Update documentation and `AGENTS.md`
 
-- [ ] In `docs/reference/runtime.md`, document callback answers, prompt edits with keyboard removal, stale and duplicate callback behavior, non-extension and non-recreation of approval-cache expiry, device-name resolution from `devices[]`, and best-effort send limits including shutdown drainage.
-- [ ] In `docs/testing.md`, describe the Docker Telegram stub's callback answer and prompt edit coverage and its hostile-callback checks. Keep the existing limits on what the Docker suite proves.
-- [ ] In `AGENTS.md` under Telegram gate requirements, record that authorized callbacks answer and edit their own prompt, stale or duplicate callbacks never mutate pending state or extend or recreate cache TTL, notification sends stay best-effort and share the send path, and device names come from the config-derived UUID lookup. Preserve the existing invariants for one pending approval per device, callback binding, cache scope, and send bounds.
-- [ ] Confirm no client-config, KMS protocol, share-name, metric, or deployment documentation changes are needed.
+- [x] In `docs/reference/runtime.md`, document callback answers, prompt edits with keyboard removal, stale and duplicate callback behavior, non-extension and non-recreation of approval-cache expiry, device-name resolution from `devices[]`, and best-effort send limits including shutdown drainage.
+- [x] In `docs/testing.md`, describe the Docker Telegram stub's callback answer and prompt edit coverage and its hostile-callback checks. Keep the existing limits on what the Docker suite proves.
+- [x] In `AGENTS.md` under Telegram gate requirements, record that authorized callbacks answer and edit their own prompt, stale or duplicate callbacks never mutate pending state or extend or recreate cache TTL, notification sends stay best-effort and share the send path, and device names come from the config-derived UUID lookup. Preserve the existing invariants for one pending approval per device, callback binding, cache scope, and send bounds.
+- [x] Confirm no client-config, KMS protocol, share-name, metric, or deployment documentation changes are needed.
 
 ## Verification
 
@@ -113,6 +115,16 @@ Run from the feature worktree:
 ## Post-publication validation
 
 - Operator: after the PR merges and the LAN server runs the release, approve or deny one disposable request and confirm the Telegram toast and edited prompt with its inline keyboard removed. Trigger a repeated approve and confirm `Already decided` without extending or recreating the approval cache, and confirm the journal logs the registered device name for cache-hit approvals. This check blocks marking issue #50's UX finding resolved; expected evidence is recorded Telegram screenshots or message text plus the matching journal lines.
+
+**Execution ledger (ungrouped run, all tasks in one pass):**
+
+- Focused callback feedback tests live in `internal/gate/callback_feedback_test.go`; existing stubs in `telegram_test.go`, `poll_test.go`, and `api_failure_test.go` now handle `answerCallbackQuery` and `editMessageText` explicitly and record payloads.
+- Callback update parsing retains the callback query ID, message ID, and message text. Signature and format verification stay in `decodeCallbackData`; `callbackExpired` classifies valid signed callbacks with future or expired timestamps.
+- `WithDeviceNames` copies the canonical UUID to name map at construction. Callback name resolution prefers the configured lookup, then the matching pending request, then the first eight UUID characters. `serve` builds and passes the map from validated `devices[]`.
+- Decision history is bounded to `maxTrackedDevices` entries, pruned after the callback expiry, and evicts the earliest-expiring entry when full. Duplicate callbacks answer `Already decided` from history without touching pending state or approval-cache expiry.
+- Callback answers and prompt edits share the send semaphore through non-blocking acquisition, use a 10-second timeout per request, join the gate wait group under the mutex, and log warnings on failures, dropped slots, or limit-skipped edits. Oversized device names are omitted from answers/outcomes; an edit over 4096 runes is skipped.
+- Verification run in the worktree: `make test` (all packages pass, race), `make lint` (`go vet` and `golangci-lint` report 0 issues), `docker build -f tests/docker/Dockerfile -t azath-docker-e2e .` and `docker run --rm --network none azath-docker-e2e` (`TestDockerUnlock` passes with callback feedback assertions).
+- Confirmed no client-config, KMS protocol, share-name, metric, or deployment documentation changes are needed. No new learning candidates: execution matched the plan assumptions.
 
 ## Learning candidates
 

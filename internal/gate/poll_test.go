@@ -46,15 +46,20 @@ func newBlockingPollServer(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	entered := make(chan struct{}, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-			return
-		}
-		select {
-		case entered <- struct{}{}:
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"), strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
 		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		<-r.Context().Done()
 	}))
 	t.Cleanup(api.Close)
 	return api.URL, entered

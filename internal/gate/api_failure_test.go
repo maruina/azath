@@ -16,11 +16,16 @@ func TestSendLogicalAPIFailure(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			t.Parallel()
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 					_, _ = w.Write([]byte(body))
-					return
+				case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"), strings.HasSuffix(r.URL.Path, "/editMessageText"):
+					_, _ = w.Write([]byte(`{"ok":true}`))
+				case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+					_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
 				}
-				_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
 			}))
 			defer api.Close()
 			g, err := NewTelegramGate("test", []byte(testBotToken), testChatID, testUserID, time.Minute, 0, nil, WithAPIBase(api.URL))

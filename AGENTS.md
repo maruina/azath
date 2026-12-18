@@ -94,6 +94,10 @@ internal/
 - One pending approval per device UUID.
 - Telegram button `callback_data` must be 1–64 bytes. Test stubs must enforce this limit.
 - Approval callbacks must be bound to the original pending request; an old callback must not approve or remove a replacement request.
+- Authorized Telegram callbacks answer the callback query and edit the callback's own prompt message to append the outcome and remove the inline keyboard. Wrong user, wrong chat, or missing chat sends no outbound Telegram request. Malformed, tampered, or unsigned serialized data answers `Request no longer pending` without an edit.
+- Stale, expired, and duplicate callbacks must not mutate pending state or extend or recreate approval-cache expiry. A stale replacement callback edits only its own message. A duplicate matching recorded decision history answers `Already decided` with the recorded outcome. Late approval preserves unexpired cache entries and adds a cache entry only when TTL is positive and no unexpired entry exists.
+- Callback answers and prompt edits are best-effort, share the send semaphore and non-blocking slot acquisition, use bounded request timeouts and response bounds, and join the gate wait group under the mutex so `Close` drains them before zeroing secrets. Failures and dropped slots log warnings and never change decisions, block `Check`, or delay `Close` beyond cancellation.
+- Device names in callback answers, prompt outcomes, and approval-denial logs come from the config-derived canonical UUID to `devices[]` name lookup passed to the gate. An unknown UUID falls back to the UUID prefix. Callback answer and edit text must stay within Telegram's 200-character and 4096-character limits.
 - `serve --telegram-api-base` requires `--dev`. Use only disposable tokens with test endpoints; never use the override in production.
 - Pending entries must be deleted on approve, deny, timeout, context cancellation, and API error.
 - Check waits for approval or denial. There is no Pending result or retry protocol.
