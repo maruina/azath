@@ -39,13 +39,13 @@
 | Valid signature but expired timestamp | `Request expired` | Expired outcome and empty inline keyboard | None |
 | Malformed, tampered, or unsigned callback data | `Request no longer pending` | None | None |
 
-Outcome text includes the resolved device name, such as `Approved at 18:14 UTC · synology`. An authorized callback with unverifiable data receives only the generic answer. Prompt edits use the callback query's message ID and configured chat ID, and append the outcome to the Telegram-provided message text after signature verification. Repeated edits replace the prior outcome suffix instead of duplicating it. If the message text or message ID is absent, the answer still runs and the edit is skipped. Answer text stays within Telegram's 200-character limit and edit text within its 4096-character limit; an oversized device name is omitted or the edit is skipped without sending an oversized request.
+Outcome text includes the resolved device name, such as `Approved at 18:14 UTC · synology`. Both the answer text and the prompt-edit suffix include the resolved device name; the answer labels in the table show the outcome prefix, for example `Approved ✓ · synology` and `Approved at 18:14 UTC · synology`. An authorized callback with unverifiable data receives only the generic answer. Prompt edits use the callback query's message ID and configured chat ID, and append the outcome to the Telegram-provided message text after signature verification. Repeated edits replace the prior outcome suffix instead of duplicating it. If the message text or message ID is absent, the answer still runs and the edit is skipped. Answer text stays within Telegram's 200-character limit and edit text within its 4096-character limit; an oversized device name is omitted or the edit is skipped without sending an oversized request.
 
 ## Affected components and files
 
 | Component | Files |
 |---|---|
-| Telegram gate | `internal/gate/telegram.go`, `internal/gate/telegram_test.go`, `internal/gate/announce_test.go`, `internal/gate/poll_test.go`, `internal/gate/telegram_regression_test.go`, `internal/gate/bounds_test.go`, `internal/gate/api_failure_test.go`, `internal/gate/response_bounds_test.go` |
+| Telegram gate | `internal/gate/telegram.go`, `internal/gate/telegram_test.go`, `internal/gate/blocking_test.go`, `internal/gate/announce_test.go`, `internal/gate/poll_test.go`, `internal/gate/telegram_regression_test.go`, `internal/gate/bounds_test.go`, `internal/gate/api_failure_test.go`, `internal/gate/response_bounds_test.go` |
 | Device name lookup wiring | `cmd/azath/serve.go` |
 | Docker Telegram suite | `tests/docker/e2e_test.go` |
 | Documentation | `docs/reference/runtime.md`, `docs/testing.md`, `AGENTS.md` |
