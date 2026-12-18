@@ -105,28 +105,30 @@ Current code and contract facts on this branch:
 
 ## Slice 1: Skip already-mounted shares
 
+**Execution writer:** opencode-go/deepseek-v4.1-flash
+
 ### Task 1: Add mount-state parsing and skip behavior
 
 Files: `cmd/azath/client.go`, existing `cmd/azath/*_test.go` files listed above, plus focused unit tests.
 
-- [ ] Add bounded mountinfo reading from `/proc/self/mountinfo` with a 1 MiB limit and a parser that decodes kernel octal escapes in field 5 and returns share names found at matching `/volume<digits>/<share>` mount points. Keep the parser independent from config validation so it can be table-tested directly.
-- [ ] Replace the single mount-function seam with a narrow internal dependency seam that carries the mount function and mount-state snapshot function. The production constructor fixes the DSM executable path and `/proc/self/mountinfo`; no environment or executable override is added.
-- [ ] Update every existing `newSynologyCmdWithMount` test call to inject an empty mount-state snapshot so existing behavior and assertions remain valid.
-- [ ] In the share pass, take one mount-state snapshot before processing shares. If snapshot reading fails, return a safe `reading mount table:` error before any blob read, RPC, or mount. For each share, if its name is in the snapshot, set result `mounted` and skip blob reading, unsealing, and mounting. Otherwise preserve the existing blob, endpoint failover, plaintext validation, mount, and zeroing behavior.
-- [ ] Keep text and JSON output in config order and preserve the current single-document JSON schema. Already-mounted shares report `mounted`.
-- [ ] Add parser tests covering `/volume1/homes`, multiple volumes, share names with decoded spaces/tabs/backslashes, `/volume12/media`, ignored `/volume/homes`, `/volume1/homes/extra`, `/opt/homes`, extra source fields, short lines, and malformed lines.
-- [ ] Add command tests for: one mounted share plus one unmounted share sends an RPC only for the unmounted share; all shares mounted sends zero RPCs and zero mount calls and exits zero; an already-mounted share with an invalid blob still reports `mounted`; mount-state read failure sends zero RPCs and zero mount calls; JSON remains one document with expected share order.
-- [ ] Run `go test ./cmd/azath/... -run 'Synology|Mount' -race -count=1` and confirm pass.
+- [x] Add bounded mountinfo reading from `/proc/self/mountinfo` with a 1 MiB limit and a parser that decodes kernel octal escapes in field 5 and returns share names found at matching `/volume<digits>/<share>` mount points. Keep the parser independent from config validation so it can be table-tested directly.
+- [x] Replace the single mount-function seam with a narrow internal dependency seam that carries the mount function and mount-state snapshot function. The production constructor fixes the DSM executable path and `/proc/self/mountinfo`; no environment or executable override is added.
+- [x] Update every existing `newSynologyCmdWithMount` test call to inject an empty mount-state snapshot so existing behavior and assertions remain valid.
+- [x] In the share pass, take one mount-state snapshot before processing shares. If snapshot reading fails, return a safe `reading mount table:` error before any blob read, RPC, or mount. For each share, if its name is in the snapshot, set result `mounted` and skip blob reading, unsealing, and mounting. Otherwise preserve the existing blob, endpoint failover, plaintext validation, mount, and zeroing behavior.
+- [x] Keep text and JSON output in config order and preserve the current single-document JSON schema. Already-mounted shares report `mounted`.
+- [x] Add parser tests covering `/volume1/homes`, multiple volumes, share names with decoded spaces/tabs/backslashes, `/volume12/media`, ignored `/volume/homes`, `/volume1/homes/extra`, `/opt/homes`, extra source fields, short lines, and malformed lines.
+- [x] Add command tests for: one mounted share plus one unmounted share sends an RPC only for the unmounted share; all shares mounted sends zero RPCs and zero mount calls and exits zero; an already-mounted share with an invalid blob still reports `mounted`; mount-state read failure sends zero RPCs and zero mount calls; JSON remains one document with expected share order.
+- [x] Run `go test ./cmd/azath/... -run 'Synology|Mount' -race -count=1` and confirm pass.
 
 ### Task 2: Document mount-state skipping
 
 Files: `docs/reference/clients.md`, `docs/runbooks/synology.md`, `docs/reference/runtime.md`, `docs/runbooks/deploy-lan-vps.md`, `docs/testing.md`.
 
-- [ ] In `docs/reference/clients.md`, describe the `/proc/self/mountinfo` mount-state check, the `/volume<digits>/<share>` match rule, the one-read-per-pass snapshot, fail-closed read errors, the `mounted` result, and the unchanged synoshare invocation and passphrase exposure.
-- [ ] In `docs/runbooks/synology.md` and `docs/runbooks/deploy-lan-vps.md`, replace manual-rerun warnings that say reruns attempt already-mounted shares. State that a rerun reports `mounted` for those shares without a Telegram prompt and continue to require inspection of non-mounted failure outcomes.
-- [ ] In `docs/reference/runtime.md`, update the Synology client bullets with mount-state skipping before RPCs and unchanged endpoint failover and deadlines.
-- [ ] In `docs/testing.md`, note that unit tests cover positive mount-state skips through the injected snapshot while the Docker container cannot create test mount points under `/volume<digits>/<share>`.
-- [ ] Run `go test ./cmd/azath/... -race -count=1` after the documentation-only edits to confirm no behavioral regression.
+- [x] In `docs/reference/clients.md`, describe the `/proc/self/mountinfo` mount-state check, the `/volume<digits>/<share>` match rule, the one-read-per-pass snapshot, fail-closed read errors, the `mounted` result, and the unchanged synoshare invocation and passphrase exposure.
+- [x] In `docs/runbooks/synology.md` and `docs/runbooks/deploy-lan-vps.md`, replace manual-rerun warnings that say reruns attempt already-mounted shares. State that a rerun reports `mounted` for those shares without a Telegram prompt and continue to require inspection of non-mounted failure outcomes.
+- [x] In `docs/reference/runtime.md`, update the Synology client bullets with mount-state skipping before RPCs and unchanged endpoint failover and deadlines.
+- [x] In `docs/testing.md`, note that unit tests cover positive mount-state skips through the injected snapshot while the Docker container cannot create test mount points under `/volume<digits>/<share>`.
+- [x] Run `go test ./cmd/azath/... -race -count=1` after the documentation-only edits to confirm no behavioral regression.
 
 ## Slice 2: Retry window and boot helper
 

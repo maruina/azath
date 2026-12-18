@@ -54,12 +54,12 @@ Run as root on DSM:
 azath synology --config /etc/azath/client-synology.yaml
 ```
 
-Approve the waiting request in Telegram. The per-endpoint deadline is 10 minutes; `--timeout` accepts a positive duration up to 30 minutes. Each mount has a one-minute execution deadline. The command prints only share names and outcome codes, continues after a failed share, and returns nonzero if any share fails. Cancellation stops further mounts.
+Approve the waiting request in Telegram. The per-endpoint deadline is 10 minutes; `--timeout` accepts a positive duration up to 30 minutes. Each mount has a one-minute execution deadline. Shares already mounted at `/volume<digits>/<share>` report `mounted` without an Unseal RPC, Telegram prompt, or mount call. The command prints only share names and outcome codes, continues after a failed share, and returns nonzero if any share fails. Cancellation stops further mounts.
 
-Install `deploy/synology/azath-unseal.sh` as `/etc/azath/azath-unseal.sh`, make it executable, and create a root Boot-up task in DSM Control Panel > Task Scheduler. The helper makes one invocation and writes safe results to `/var/log/azath-unseal.log`. It does not retry mounts. Review the results before a manual rerun because a rerun can attempt already mounted shares.
+Install `deploy/synology/azath-unseal.sh` as `/etc/azath/azath-unseal.sh`, make it executable, and create a root Boot-up task in DSM Control Panel > Task Scheduler. The helper makes one invocation and writes safe results to `/var/log/azath-unseal.log`. It does not retry mounts. A manual rerun reports `mounted` for shares that are already mounted without a Telegram prompt. Review the results before a manual rerun and inspect non-mounted failure outcomes.
 
 ## Handle failures
-If a share fails, inspect the reported outcome and correct the server, config, or blob problem before a manual rerun. A nonempty RPC response ends endpoint failover for that share, and a rerun can attempt shares that are already mounted.
+If a share fails, inspect the reported outcome and correct the server, config, or blob problem before a manual rerun. A nonempty RPC response ends endpoint failover for that share. A rerun reports already-mounted shares as `mounted` without a Telegram prompt, so inspect non-mounted failure outcomes.
 
 For input limits, endpoint failover rules, and DSM passphrase exposure, see [Client integration](../reference/clients.md#synology).
 

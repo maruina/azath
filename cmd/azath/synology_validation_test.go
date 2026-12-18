@@ -45,7 +45,7 @@ func TestSynologyFailoverAndNoMountRetry(t *testing.T) {
 			blob := writeSealedBlob(t, bytes.Repeat([]byte{1}, 40))
 			appendShares(t, cfg, blob)
 			mounts := 0
-			cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { mounts++; return fmt.Errorf("secret") })
+			cmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { mounts++; return fmt.Errorf("secret") }))
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			cmd.SetArgs([]string{"--config", cfg, "--insecure-dev"})
@@ -78,14 +78,14 @@ func TestSynologyCancellationStopsLaterMounts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	mounts := 0
-	cmd := newSynologyCmdWithMount(func(ctx context.Context, _ string, _ []byte) error {
+	cmd := newSynologyCmdWithDeps(synologyTestDeps(func(ctx context.Context, _ string, _ []byte) error {
 		mounts++
 		if _, ok := ctx.Deadline(); !ok {
 			t.Error("mount not bounded")
 		}
 		cancel()
 		return nil
-	})
+	}))
 	cmd.SetOut(io.Discard)
 	cmd.SetArgs([]string{"--config", cfg, "--insecure-dev"})
 	if cmd.ExecuteContext(ctx) == nil || mounts != 1 {
@@ -99,7 +99,7 @@ func TestSynologyInvalidBlobAndNUL(t *testing.T) {
 		addr, closeServer := startFakeUnsealer(t, secret, false)
 		cfg := writeClientConfigWithEndpoints(t, e2eDeviceUUID, addr)
 		appendShares(t, cfg, writeSealedBlob(t, bytes.Repeat([]byte{1}, 40)))
-		cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("invalid secret mounted"); return nil })
+		cmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("invalid secret mounted"); return nil }))
 		cmd.SetOut(io.Discard)
 		cmd.SetArgs([]string{"--config", cfg, "--insecure-dev"})
 		if cmd.ExecuteContext(t.Context()) == nil {

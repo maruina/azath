@@ -19,6 +19,6 @@ Use `azath serve --dev --telegram-api-base http://127.0.0.1:9000` to target a lo
 Only use disposable bot tokens with a test endpoint. Development mode reads secret references from environment variables and skips memory locking. This suite does not validate the production 1Password resolver or memory-locking setup.
 
 ## Limits
-This is an assembled-software test, not a DSM emulator. It does not validate actual shared-folder mounting, DSM Task Scheduler, DSM certificate storage, systemd sandboxing, live Telegram or 1Password, or two-server failover. Expired/tampered/replayed callback and blocked-send shutdown cases remain covered by focused Go tests rather than this Docker suite.
+This is an assembled-software test, not a DSM emulator. It does not validate actual shared-folder mounting, DSM Task Scheduler, DSM certificate storage, systemd sandboxing, live Telegram or 1Password, or two-server failover. Expired/tampered/replayed callback and blocked-send shutdown cases remain covered by focused Go tests rather than this Docker suite. The container's `/proc/self/mountinfo` cannot contain positive test mounts under `/volume<digits>/<share>`, so positive mount-state skips are covered by Go unit tests through the injected snapshot.
 
 Keep manual recovery available. After this test passes, validate one disposable encrypted shared folder on the target NAS before enabling boot automation for existing folders.

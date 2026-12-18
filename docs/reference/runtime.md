@@ -34,7 +34,7 @@ On Linux, production startup attempts memory locking and disables core dumps. Fa
 
 ## Clients
 - `azath seal` is a bootstrap CLI used once per secret to create sealed blobs. It reads the plaintext interactively (`--prompt`) or from stdin and calls the KMS `Seal` RPC for the configured device UUID.
-- `azath synology` unlocks configured shares sequentially at boot using only the fixed DSM executable. It continues after share failure and returns nonzero on partial failure.
+- `azath synology` reads `/proc/self/mountinfo` once per pass and reports shares already mounted at `/volume<digits>/<share>` as `mounted` without reading the blob, sending an Unseal RPC, or calling the DSM executable. A mount-table read error fails closed before any RPC or mount. It unlocks unmounted configured shares sequentially at boot using only the fixed DSM executable. It continues after share failure and returns nonzero on partial failure.
 - `azath synology` tries endpoints in order after an RPC failure or empty response. A nonempty response ends endpoint failover for that share. A failed mount does not stop later shares. Denied, wrong-key, and decrypt-error responses contain random bytes, so a reachable failing server can prevent use of a later endpoint.
 - `azath seal` uses the first selected endpoint with a 30-second RPC deadline; it does not retry across endpoints.
 - Synology Unseal has a per-endpoint deadline of 10 minutes by default (`--timeout`, maximum 30 minutes). Each mount has a one-minute deadline. Caller cancellation stops later mounts.

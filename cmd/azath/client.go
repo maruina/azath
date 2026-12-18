@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/maruina/azath/internal/crypto"
@@ -21,9 +22,21 @@ import (
 
 type mountShare func(context.Context, string, []byte) error
 
-func newSynologyCmd() *cobra.Command { return newSynologyCmdWithMount(mountSynologyShare) }
+type synologyDeps struct {
+	mount      mountShare
+	mountState func() (map[string]struct{}, error)
+}
 
-func newSynologyCmdWithMount(mount mountShare) *cobra.Command {
+const maxMountInfoSize = 1 << 20
+
+func newSynologyCmd() *cobra.Command {
+	return newSynologyCmdWithDeps(synologyDeps{
+		mount:      mountSynologyShare,
+		mountState: readMountedShares,
+	})
+}
+
+func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 	var configPath string
 	var insecureDev bool
 	var timeout time.Duration
@@ -49,6 +62,10 @@ func newSynologyCmdWithMount(mount mountShare) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			mounted, err := deps.mountState()
+			if err != nil {
+				return fmt.Errorf("reading mount table: %w", err)
+			}
 			failed := false
 			type shareResultJSON struct {
 				Name   string `json:"name"`
@@ -60,35 +77,37 @@ func newSynologyCmdWithMount(mount mountShare) *cobra.Command {
 					return fmt.Errorf("synology canceled: %w", err)
 				}
 				result := "mounted"
-				blob, err := readBlob(share.SealedBlob)
-				if err != nil {
-					result = "invalid_blob"
-				} else {
-					var plaintext []byte
-					for _, endpoint := range cfg.Endpoints {
-						if cmd.Context().Err() != nil {
-							break
+				if _, ok := mounted[share.Name]; !ok {
+					blob, err := readBlob(share.SealedBlob)
+					if err != nil {
+						result = "invalid_blob"
+					} else {
+						var plaintext []byte
+						for _, endpoint := range cfg.Endpoints {
+							if cmd.Context().Err() != nil {
+								break
+							}
+							plaintext, err = tryUnseal(cmd.Context(), endpoint, cfg.Device.UUID, blob, timeout, insecureDev, rootCAs)
+							if err == nil && len(plaintext) != 0 {
+								break
+							}
 						}
-						plaintext, err = tryUnseal(cmd.Context(), endpoint, cfg.Device.UUID, blob, timeout, insecureDev, rootCAs)
-						if err == nil && len(plaintext) != 0 {
-							break
+						switch {
+						case err != nil || len(plaintext) == 0:
+							result = "unseal_failed"
+						case bytes.IndexByte(plaintext, 0) >= 0 || len(plaintext) > 4096:
+							result = "invalid_passphrase"
+						case cmd.Context().Err() != nil:
+							result = "canceled"
+						default:
+							mountCtx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+							if deps.mount(mountCtx, share.Name, plaintext) != nil {
+								result = "mount_failed"
+							}
+							cancel()
 						}
+						crypto.Zero(plaintext)
 					}
-					switch {
-					case err != nil || len(plaintext) == 0:
-						result = "unseal_failed"
-					case bytes.IndexByte(plaintext, 0) >= 0 || len(plaintext) > 4096:
-						result = "invalid_passphrase"
-					case cmd.Context().Err() != nil:
-						result = "canceled"
-					default:
-						mountCtx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
-						if mount(mountCtx, share.Name, plaintext) != nil {
-							result = "mount_failed"
-						}
-						cancel()
-					}
-					crypto.Zero(plaintext)
 				}
 				if result != "mounted" {
 					failed = true
@@ -125,6 +144,76 @@ func newSynologyCmdWithMount(mount mountShare) *cobra.Command {
 	cmd.Flags().BoolVar(&insecureDev, "insecure-dev", false, "use plaintext h2c for local tests")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output results in JSON format")
 	return cmd
+}
+
+func readMountedShares() (map[string]struct{}, error) {
+	return readMountedSharesFrom("/proc/self/mountinfo")
+}
+
+func readMountedSharesFrom(path string) (map[string]struct{}, error) {
+	data, err := readBounded(path, maxMountInfoSize)
+	if err != nil {
+		return nil, err
+	}
+	return parseMountedShares(data), nil
+}
+
+func parseMountedShares(data []byte) map[string]struct{} {
+	mounted := make(map[string]struct{})
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		name, ok := shareFromMountPoint(decodeMountPath(fields[4]))
+		if ok {
+			mounted[name] = struct{}{}
+		}
+	}
+	return mounted
+}
+
+func decodeMountPath(path string) string {
+	if !strings.Contains(path, `\`) {
+		return path
+	}
+	var b strings.Builder
+	b.Grow(len(path))
+	for i := 0; i < len(path); i++ {
+		if path[i] == '\\' && i+3 < len(path) && isOctal(path[i+1]) && isOctal(path[i+2]) && isOctal(path[i+3]) {
+			value := int(path[i+1]-'0')*64 + int(path[i+2]-'0')*8 + int(path[i+3]-'0')
+			if value <= 0xff {
+				b.WriteByte(byte(value))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(path[i])
+	}
+	return b.String()
+}
+
+func isOctal(c byte) bool {
+	return c >= '0' && c <= '7'
+}
+
+func shareFromMountPoint(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/volume")
+	if !ok {
+		return "", false
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 || digits == len(rest) || rest[digits] != '/' {
+		return "", false
+	}
+	name := rest[digits+1:]
+	if name == "" || strings.Contains(name, "/") {
+		return "", false
+	}
+	return name, true
 }
 
 func readBounded(path string, limit int64) ([]byte, error) {
