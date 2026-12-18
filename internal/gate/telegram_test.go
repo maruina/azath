@@ -20,16 +20,35 @@ const (
 )
 
 type fakeTelegram struct {
-	mu        sync.Mutex
-	server    *httptest.Server
-	approve   []string
-	deny      []string
-	messages  []string
-	markups   int
-	updates   []map[string]any
-	sendError int
-	pollError int
-	sends     int
+	mu           sync.Mutex
+	server       *httptest.Server
+	approve      []string
+	deny         []string
+	messages     []string
+	markups      int
+	answers      []recordedAnswer
+	edits        []recordedEdit
+	updates      []map[string]any
+	sendError    int
+	answerError  int
+	editError    int
+	pollError    int
+	sends        int
+	answerSends  int
+	editSends    int
+	nextUpdateID int64
+}
+
+type recordedAnswer struct {
+	CallbackQueryID string `json:"callback_query_id"`
+	Text            string `json:"text"`
+}
+
+type recordedEdit struct {
+	ChatID      string          `json:"chat_id"`
+	MessageID   int64           `json:"message_id"`
+	Text        string          `json:"text"`
+	ReplyMarkup json.RawMessage `json:"reply_markup"`
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -38,7 +57,8 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 			f.sends++
 			if f.sendError != 0 {
 				w.WriteHeader(f.sendError)
@@ -81,13 +101,48 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 				f.deny = append(f.deny, markup.InlineKeyboard[0][1].CallbackData)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		} else {
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			f.answerSends++
+			if f.answerError != 0 {
+				w.WriteHeader(f.answerError)
+				return
+			}
+			var body recordedAnswer
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(400)
+				return
+			}
+			f.answers = append(f.answers, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			f.editSends++
+			if f.editError != 0 {
+				w.WriteHeader(f.editError)
+				return
+			}
+			var body recordedEdit
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(400)
+				return
+			}
+			f.edits = append(f.edits, body)
+			var markup struct {
+				InlineKeyboard [][]any `json:"inline_keyboard"`
+			}
+			if err := json.Unmarshal(body.ReplyMarkup, &markup); err != nil || markup.InlineKeyboard == nil || len(markup.InlineKeyboard) != 0 {
+				w.WriteHeader(400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
 			if f.pollError != 0 {
 				w.WriteHeader(f.pollError)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": f.updates})
 			f.updates = nil
+		default:
+			w.WriteHeader(404)
 		}
 	}))
 	t.Cleanup(f.server.Close)
@@ -109,6 +164,21 @@ func (f *fakeTelegram) sentApprovals() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.approve...)
+}
+func (f *fakeTelegram) sentAnswers() []recordedAnswer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedAnswer(nil), f.answers...)
+}
+func (f *fakeTelegram) sentEdits() []recordedEdit {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedEdit(nil), f.edits...)
+}
+func (f *fakeTelegram) outboundCallbackCounts() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.answerSends, f.editSends
 }
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
@@ -356,7 +426,7 @@ func TestCallbackRejections(t *testing.T) {
 				encoded = "bad"
 			}
 			f.mu.Lock()
-			f.updates = append(f.updates, map[string]any{"update_id": 1, "callback_query": map[string]any{"id": "cb", "from": map[string]any{"id": user}, "message": map[string]any{"chat": map[string]any{"id": chat}}, "data": encoded}})
+			f.updates = append(f.updates, map[string]any{"update_id": 1, "callback_query": map[string]any{"id": "cb", "from": map[string]any{"id": user}, "message": map[string]any{"message_id": 7, "text": "prompt", "chat": map[string]any{"id": chat}}, "data": encoded}})
 			f.mu.Unlock()
 			waitFor(t, 3*time.Second, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.updates) == 0 })
 			select {

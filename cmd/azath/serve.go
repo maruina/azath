@@ -113,13 +113,16 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 
 	// Build config-derived device lookup table: UUID -> deviceInfo.
 	devices := make(map[string]server.DeviceInfo, len(cfg.Devices))
+	deviceNames := make(map[string]string, len(cfg.Devices))
 	for _, d := range cfg.Devices {
 		parsed, _ := uuid.Parse(d.UUID) // already validated by config.Validate
-		devices[parsed.String()] = server.DeviceInfo{
+		canonical := parsed.String()
+		devices[canonical] = server.DeviceInfo{
 			Name:     d.Name,
-			UUID:     parsed.String(),
+			UUID:     canonical,
 			Disabled: d.Disabled,
 		}
+		deviceNames[canonical] = d.Name
 	}
 
 	var resolver secret.Resolver
@@ -146,6 +149,7 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 		metrics.GateLastSuccessfulPoll.Set(float64(time.Now().Unix()))
 		gateOptions = append(gateOptions,
 			gate.WithPromptRateLimit(vc.TelegramRateLimit),
+			gate.WithDeviceNames(deviceNames),
 			gate.WithPollCallbacks(
 				func(at time.Time) { metrics.GateLastSuccessfulPoll.Set(float64(at.Unix())) },
 				metrics.GatePollFailures.Inc,

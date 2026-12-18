@@ -41,12 +41,27 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+type dockerAnswer struct {
+	CallbackQueryID string `json:"callback_query_id"`
+	Text            string `json:"text"`
+}
+
+type dockerEdit struct {
+	ChatID    string `json:"chat_id"`
+	MessageID int64  `json:"message_id"`
+	Text      string `json:"text"`
+}
+
 type telegram struct {
-	mu      sync.Mutex
-	buttons []string
-	updates []map[string]any
-	nextID  int
-	sends   int
+	mu          sync.Mutex
+	buttons     []string
+	updates     []map[string]any
+	nextID      int
+	sends       int
+	messageID   int64
+	messageText string
+	answers     []dockerAnswer
+	edits       []dockerEdit
 }
 
 func (s *telegram) handle(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +70,7 @@ func (s *telegram) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 		var body struct {
+			Text  string `json:"text"`
 			Reply struct {
 				Keyboard [][]struct {
 					Data string `json:"callback_data"`
@@ -73,6 +89,35 @@ func (s *telegram) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sends++
 		s.buttons = []string{body.Reply.Keyboard[0][0].Data, body.Reply.Keyboard[0][1].Data}
+		s.messageID++
+		s.messageText = body.Text
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+		var body dockerAnswer
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil || body.CallbackQueryID == "" || body.Text == "" {
+			w.WriteHeader(400)
+			return
+		}
+		s.answers = append(s.answers, body)
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+		var body struct {
+			ChatID      string `json:"chat_id"`
+			MessageID   int64  `json:"message_id"`
+			Text        string `json:"text"`
+			ReplyMarkup struct {
+				Keyboard [][]any `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil || body.ChatID == "" || body.MessageID == 0 || body.Text == "" || body.ReplyMarkup.Keyboard == nil || len(body.ReplyMarkup.Keyboard) != 0 {
+			w.WriteHeader(400)
+			return
+		}
+		s.edits = append(s.edits, dockerEdit{ChatID: body.ChatID, MessageID: body.MessageID, Text: body.Text})
+		if body.MessageID == s.messageID {
+			s.messageText = body.Text
+		}
+		s.buttons = nil
 		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
 	case strings.HasSuffix(r.URL.Path, "/getUpdates"):
 		updates := s.updates
@@ -86,18 +131,34 @@ func (s *telegram) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *telegram) callback(t *testing.T, action int, user, chat int) {
+func (s *telegram) callback(t *testing.T, action int, user, chat int) string {
 	t.Helper()
 	wait(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.buttons) == 2 })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
+	data := s.buttons[action]
 	s.updates = append(s.updates, map[string]any{"update_id": s.nextID, "callback_query": map[string]any{
-		"id": "test", "from": map[string]int{"id": user}, "message": map[string]any{"chat": map[string]int{"id": chat}}, "data": s.buttons[action],
+		"id": "test", "from": map[string]int{"id": user},
+		"message": map[string]any{"message_id": s.messageID, "text": s.messageText, "chat": map[string]int{"id": chat}},
+		"data":    data,
 	}})
 	if action == 1 {
 		s.buttons = nil
 	}
+	return data
+}
+
+func (s *telegram) replay(t *testing.T, data string, user, chat int) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	s.updates = append(s.updates, map[string]any{"update_id": s.nextID, "callback_query": map[string]any{
+		"id": "replay", "from": map[string]int{"id": user},
+		"message": map[string]any{"message_id": s.messageID, "text": s.messageText, "chat": map[string]int{"id": chat}},
+		"data":    data,
+	}})
 }
 
 func wait(t *testing.T, ready func() bool) {
@@ -278,9 +339,41 @@ gate:
 			t.Fatal("mount did not complete")
 		}
 	}
+	feedbackCounts := func() (int, int) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return len(state.answers), len(state.edits)
+	}
+	waitFeedback := func(answers, edits int) {
+		t.Helper()
+		wait(t, func() bool {
+			a, e := feedbackCounts()
+			return a >= answers && e >= edits
+		})
+	}
+	lastAnswer := func() dockerAnswer {
+		t.Helper()
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if len(state.answers) == 0 {
+			t.Fatal("no callback answer recorded")
+		}
+		return state.answers[len(state.answers)-1]
+	}
+	lastEdit := func() dockerEdit {
+		t.Helper()
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if len(state.edits) == 0 {
+			t.Fatal("no prompt edit recorded")
+		}
+		return state.edits[len(state.edits)-1]
+	}
+
 	// Denial uses one share so it cannot leave another waiting request behind.
 	write(client, []byte(strings.Split(clientContent, "  - {name: media")[0]))
 	result := beginMount()
+	baseAnswers, baseEdits := feedbackCounts()
 	state.callback(t, 0, 999, 111)
 	state.callback(t, 0, 42, 999)
 	time.Sleep(1500 * time.Millisecond)
@@ -289,16 +382,43 @@ gate:
 		t.Fatal("hostile callback completed mount")
 	default:
 	}
+	if answers, edits := feedbackCounts(); answers != baseAnswers || edits != baseEdits {
+		t.Fatalf("hostile callbacks sent feedback: answers=%d edits=%d", answers-baseAnswers, edits-baseEdits)
+	}
 	state.callback(t, 1, 42, 111)
 	awaitMount(result, false)
+	waitFeedback(1, 1)
+	if got := lastAnswer(); got.Text != "Denied ✗ · synology" {
+		t.Fatalf("deny answer = %q", got.Text)
+	}
+	denyEdit := lastEdit()
+	if denyEdit.ChatID != "111" || denyEdit.MessageID == 0 || !strings.Contains(denyEdit.Text, "\n\nDenied at ") || !strings.HasSuffix(denyEdit.Text, " UTC · synology") {
+		t.Fatalf("deny edit = %+v", denyEdit)
+	}
 	time.Sleep(150 * time.Millisecond)
 	write(client, []byte(clientContent))
 	state.mu.Lock()
 	state.buttons = nil
 	state.mu.Unlock()
 	result = beginMount()
-	state.callback(t, 0, 42, 111)
+	approveData := state.callback(t, 0, 42, 111)
 	awaitMount(result, true)
+	waitFeedback(2, 2)
+	if got := lastAnswer(); got.Text != "Approved ✓ · synology" {
+		t.Fatalf("approve answer = %q", got.Text)
+	}
+	approveEdit := lastEdit()
+	if approveEdit.ChatID != "111" || approveEdit.MessageID == 0 || !strings.Contains(approveEdit.Text, "\n\nApproved at ") || !strings.HasSuffix(approveEdit.Text, " UTC · synology") {
+		t.Fatalf("approve edit = %+v", approveEdit)
+	}
+	state.replay(t, approveData, 42, 111)
+	waitFeedback(3, 3)
+	if got := lastAnswer(); got.Text != "Already decided · synology" {
+		t.Fatalf("repeated approve answer = %q", got.Text)
+	}
+	if repeatedEdit := lastEdit(); repeatedEdit.Text != approveEdit.Text {
+		t.Fatalf("repeated approve changed prompt:\nfirst:  %q\nsecond: %q", approveEdit.Text, repeatedEdit.Text)
+	}
 	if err := mount(); err != nil {
 		t.Fatal("cached unlock failed")
 	}
