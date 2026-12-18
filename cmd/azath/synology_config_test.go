@@ -17,7 +17,7 @@ func TestSynologyInvalidConfigBeforeMounts(t *testing.T) {
 		t.Run(shares, func(t *testing.T) {
 			t.Parallel()
 			cfg := testutil.WriteConfig(t, "device:\n  name: synology\n  uuid: "+e2eDeviceUUID+"\nendpoints:\n - https://localhost:443\nshares:\n"+shares)
-			cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted invalid config"); return nil })
+			cmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("mounted invalid config"); return nil }))
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			cmd.SetArgs([]string{"--config", cfg})

@@ -10,9 +10,18 @@ import (
 
 func TestSynologyScriptSingleInvocation(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile("../../deploy/synology/azath-unseal.sh")
+	scriptPath := "../../deploy/synology/azath-unseal.sh"
+	data, err := os.ReadFile(scriptPath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if output, err := exec.CommandContext(t.Context(), "sh", "-n", scriptPath).CombinedOutput(); err != nil { // #nosec G204 -- fixed test-owned script
+		t.Fatalf("sh -n failed: %v: %s", err, output)
+	}
+	if shellcheck, err := exec.LookPath("shellcheck"); err == nil {
+		if output, err := exec.CommandContext(t.Context(), shellcheck, "--shell=sh", scriptPath).CombinedOutput(); err != nil { // #nosec G204 -- fixed test-owned script
+			t.Fatalf("shellcheck failed: %v: %s", err, output)
+		}
 	}
 	for _, exit := range []string{"0", "1"} {
 		dir := t.TempDir()
@@ -36,7 +45,7 @@ func TestSynologyScriptSingleInvocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(got) != "synology --config /etc/azath/client-synology.yaml\n" {
+		if string(got) != "synology --config /etc/azath/client-synology.yaml --retry-for 12h\n" {
 			t.Fatalf("calls: %s", got)
 		}
 		output, err := os.ReadFile(log) // #nosec G304 -- test-owned file

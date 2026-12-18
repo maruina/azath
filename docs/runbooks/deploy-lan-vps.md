@@ -236,7 +236,7 @@ azath seal \
 ```
 
 ## Step 7: Verify failover
-On a disposable test share, stop the LAN server and confirm the client successfully unseals through the VPS. Configure endpoints in LAN-first order. Each endpoint has a 10-minute approval deadline by default; `--timeout` accepts a positive duration up to 30 minutes. This command mounts every configured share, so do not run it against mounted production shares:
+On a disposable test share, stop the LAN server and confirm the client successfully unseals through the VPS. Configure endpoints in LAN-first order. Each endpoint has a 10-minute approval deadline by default; `--timeout` accepts a positive duration up to 30 minutes. The command reports shares that are already mounted at `/volume<digits>/<share>` as `mounted` without a Telegram prompt:
 
 ```bash
 azath synology --config /etc/azath/client.yaml
@@ -266,7 +266,7 @@ With LAN-first endpoint order, the client uses LAN without contacting the VPS.
 Without a valid approval-cache entry, both LAN and VPS servers fail closed: Unseal requests return `codes.OK` with random bytes. An unexpired cache entry can still permit unsealing for its device. Restore Telegram access before requests need fresh approval. A growing `gate_last_poll_age_seconds`, an advancing `azath_gate_poll_failures_total`, and the `AzathGatePollStale` alert show the outage; do not issue direct `getUpdates` probes.
 
 ### Wrong master key on one server
-Unseal returns random bytes. A nonempty response ends failover for that share. The client rejects invalid passphrases or reports mount failure, then continues to later shares and returns nonzero. A manual rerun starts at the first endpoint and can attempt already mounted shares again. Correct the key mismatch rather than relying on failover.
+Unseal returns random bytes. A nonempty response ends failover for that share. The client rejects invalid passphrases or reports mount failure, then continues to later shares and returns nonzero. A manual rerun starts at the first endpoint and reports shares that are already mounted as `mounted` without a Telegram prompt. Inspect the non-mounted failure outcomes and correct the key mismatch rather than relying on failover.
 
 ### Disabled device
 Both servers reject Seal with `codes.PermissionDenied` and Unseal with random bytes, without sending Telegram prompts.

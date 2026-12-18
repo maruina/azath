@@ -13,7 +13,7 @@ The installer never enables or starts the service. If the candidate's `--version
 - `/etc/azath` and `/etc/azath/secrets` (mode `0700`, owned `root:root`) if missing.
 - The binary at `/usr/local/bin/azath`.
 
-`azath seal` and `azath synology` share one client config with `device`, `endpoints`, and `shares` fields. The boot helper calls `azath synology` once. It unlocks shares sequentially, continues after a share failure, and returns nonzero for partial failure. One device approval can cover all shares while the approval cache window remains valid. Server config validation does not accept a zero cache TTL.
+`azath seal` and `azath synology` share one client config with `device`, `endpoints`, and `shares` fields. The boot helper calls `azath synology` once with `--retry-for 12h`. It skips already-mounted shares without a Telegram prompt, unlocks the other shares sequentially, continues after a share failure, and returns nonzero for partial failure. One device approval can cover all shares while the approval cache window remains valid. Server config validation does not accept a zero cache TTL.
 
 The installer does not create a service account or any systemd or Task Scheduler integration. Reruns preserve existing config, sealed blobs, the unseal helper, and Task Scheduler entries.
 

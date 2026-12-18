@@ -203,13 +203,13 @@ func TestSynologyWithPinnedTLS(t *testing.T) {
 	appendShares(t, cfg, writeSealedBlob(t, bytes.Repeat([]byte{1}, 40)))
 
 	mounted := ""
-	cmd := newSynologyCmdWithMount(func(_ context.Context, name string, secret []byte) error {
+	cmd := newSynologyCmdWithDeps(synologyTestDeps(func(_ context.Context, name string, secret []byte) error {
 		mounted = name
 		if string(secret) != "pinned-passphrase" {
 			t.Errorf("wrong secret %q", secret)
 		}
 		return nil
-	})
+	}))
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--config", cfg, "--timeout", "30s"})
@@ -230,7 +230,7 @@ func TestSynologyWithUnrelatedTLS(t *testing.T) {
 	cfg := writeTLSClientConfig(t, e2eDeviceUUID, target, writeCABundle(t, otherCA))
 	appendShares(t, cfg, writeSealedBlob(t, bytes.Repeat([]byte{1}, 40)))
 
-	cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted with wrong CA"); return nil })
+	cmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("mounted with wrong CA"); return nil }))
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--config", cfg, "--timeout", "30s"})
@@ -256,7 +256,7 @@ func TestCommandsRejectInsecureDevWithTLS(t *testing.T) {
 	}
 
 	synoCfg := writeTLSClientConfig(t, e2eDeviceUUID, "127.0.0.1:7800", bundle)
-	synoCmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted during fail-fast"); return nil })
+	synoCmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("mounted during fail-fast"); return nil }))
 	synoCmd.SetOut(io.Discard)
 	synoCmd.SetErr(io.Discard)
 	synoCmd.SetArgs([]string{"--config", synoCfg, "--insecure-dev"})
@@ -284,7 +284,7 @@ func TestCommandsWithMissingBundleFailBeforeRPC(t *testing.T) {
 		t.Errorf("seal err = %q, want 'loading CA bundle:' prefix", err.Error())
 	}
 
-	synoCmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted with missing bundle"); return nil })
+	synoCmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("mounted with missing bundle"); return nil }))
 	synoCmd.SetOut(io.Discard)
 	synoCmd.SetErr(io.Discard)
 	synoCmd.SetArgs([]string{"--config", synoCfg, "--timeout", "30s"})

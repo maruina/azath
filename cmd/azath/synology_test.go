@@ -8,7 +8,17 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
+
+func synologyTestDeps(mount mountShare) synologyDeps {
+	return synologyDeps{
+		mount:      mount,
+		mountState: func() (map[string]struct{}, error) { return map[string]struct{}{}, nil },
+		now:        time.Now,
+		sleep:      sleepContext,
+	}
+}
 
 func TestSynologyCommandOutcomes(t *testing.T) {
 	t.Parallel()
@@ -27,7 +37,7 @@ func TestSynologyCommandOutcomes(t *testing.T) {
 	}
 	var mounted []string
 	var output bytes.Buffer
-	cmd := newSynologyCmdWithMount(func(_ context.Context, name string, secret []byte) error {
+	cmd := newSynologyCmdWithDeps(synologyTestDeps(func(_ context.Context, name string, secret []byte) error {
 		mounted = append(mounted, name)
 		if string(secret) != "private-passphrase" {
 			t.Error("wrong secret")
@@ -36,7 +46,7 @@ func TestSynologyCommandOutcomes(t *testing.T) {
 			return errors.New("private-passphrase subprocess diagnostics")
 		}
 		return nil
-	})
+	}))
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
 	cmd.SetArgs([]string{"--config", cfg, "--insecure-dev"})
@@ -59,7 +69,7 @@ func TestSynologyCommandOutcomes(t *testing.T) {
 func TestSynologyRejectsArgumentsAndCancellation(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"--config", "unused", "--", "sh"}, {"--config", "unused", "--executable", "sh"}} {
-		cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted"); return nil })
+		cmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("mounted"); return nil }))
 		cmd.SetArgs(args)
 		if cmd.ExecuteContext(t.Context()) == nil {
 			t.Error("accepted arbitrary command")
@@ -67,7 +77,7 @@ func TestSynologyRejectsArgumentsAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cmd := newSynologyCmdWithMount(func(context.Context, string, []byte) error { t.Error("mounted after cancellation"); return nil })
+	cmd := newSynologyCmdWithDeps(synologyTestDeps(func(context.Context, string, []byte) error { t.Error("mounted after cancellation"); return nil }))
 	cmd.SetArgs([]string{"--config", "unused"})
 	if cmd.ExecuteContext(ctx) == nil {
 		t.Fatal("cancellation succeeded")
@@ -91,9 +101,9 @@ func TestSynologyCommandJSONOutput(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	cmd := newSynologyCmdWithMount(func(_ context.Context, name string, secret []byte) error {
+	cmd := newSynologyCmdWithDeps(synologyTestDeps(func(_ context.Context, name string, secret []byte) error {
 		return nil
-	})
+	}))
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
 	cmd.SetArgs([]string{"--config", cfg, "--insecure-dev", "--json"})
