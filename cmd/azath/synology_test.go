@@ -8,12 +8,15 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func synologyTestDeps(mount mountShare) synologyDeps {
 	return synologyDeps{
 		mount:      mount,
 		mountState: func() (map[string]struct{}, error) { return map[string]struct{}{}, nil },
+		now:        time.Now,
+		sleep:      sleepContext,
 	}
 }
 

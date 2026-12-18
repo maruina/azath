@@ -132,31 +132,39 @@ Files: `docs/reference/clients.md`, `docs/runbooks/synology.md`, `docs/reference
 
 ## Slice 2: Retry window and boot helper
 
+**Execution writer:** opencode-go/deepseek-v4.1-flash
+
+**Execution ledger:**
+- Progress lines list only retryable failed shares in config order; terminal `invalid_blob` results appear only in final output.
+- Negative `--retry-for` fails with `retry-for must be non-negative` before config loading.
+- `sleepContext` wraps cancellation internally; the command returns `synology canceled: <cause>` when the caller context cancels.
+- Verification run in the worktree: `make test`, `make vet`, `make lint` (0 issues), `go test ./cmd/azath/... -race -count=1`, `sh -n deploy/synology/azath-unseal.sh`, `shellcheck --shell=sh deploy/synology/azath-unseal.sh`, `docker build -f tests/docker/Dockerfile -t azath-docker-e2e .`, and `docker run --rm --network none azath-docker-e2e` all passed.
+
 ### Task 3: Add retry loop, backoff, and final-only output
 
 Files: `cmd/azath/client.go`, `cmd/azath/synology_*.go` tests and focused new test cases.
 
-- [ ] Add `--retry-for <duration>` with default `0s`. Validate non-negative before loading config, resolve the CA pool, or call mount state. Keep `--timeout` validation and mount deadlines unchanged.
-- [ ] Refactor one share pass into a reusable helper that takes the mount-state snapshot, evaluates all configured shares in order, records outcomes by index, and returns whether retryable failures exist. Preserve per-endpoint failover, plaintext validation, mount timeout, and plaintext zeroing.
-- [ ] Implement the retry loop using the same dependency seam extended with an injected clock and sleep; production uses `time.Now` and a context-aware sleep. After the first pass, if `--retry-for` is zero or no retryable failures remain, stop. Otherwise compute the next delay from the `2m`/doubling/`1h`-cap schedule, compare the current time to the retry deadline, stop when expired, sleep for the smaller of the delay and remaining window, write the safe stderr progress line with that actual sleep duration, and run the next pass. Do not reset the delay sequence on partial success. Return the existing cancellation error immediately if the caller context cancels during a pass or sleep.
-- [ ] Retain terminal `invalid_blob` results across passes without reading the blob again. Retry only shares whose status is `unseal_failed`, `invalid_passphrase`, or `mount_failed`. Stop early when no retryable failures remain even if the window has time left.
-- [ ] Print text and JSON results only after the final pass, in config order. Keep the existing aggregate nonzero error when any final status is not `mounted`.
-- [ ] Add deterministic retry tests with fake clock and recording sleep covering: `2m`, `4m`, `8m`, `16m`, `32m`, `1h`, `1h` delays; partial success does not reset backoff; truncated final sleep and boundary pass; no pass after deadline; zero window runs one pass; negative flag rejected; cancellation during sleep and during pass; retry recovery to zero exit; terminal `invalid_blob` mixed with a retryable share; per-pass mount snapshot skip; JSON single document; text final-pass lines; progress line content and absence when no retry is scheduled; no secret or diagnostic leakage in stdout, stderr, or JSON; per-endpoint and mount deadlines still present.
-- [ ] Run `go test ./cmd/azath/... -race -count=1`.
+- [x] Add `--retry-for <duration>` with default `0s`. Validate non-negative before loading config, resolve the CA pool, or call mount state. Keep `--timeout` validation and mount deadlines unchanged.
+- [x] Refactor one share pass into a reusable helper that takes the mount-state snapshot, evaluates all configured shares in order, records outcomes by index, and returns whether retryable failures exist. Preserve per-endpoint failover, plaintext validation, mount timeout, and plaintext zeroing.
+- [x] Implement the retry loop using the same dependency seam extended with an injected clock and sleep; production uses `time.Now` and a context-aware sleep. After the first pass, if `--retry-for` is zero or no retryable failures remain, stop. Otherwise compute the next delay from the `2m`/doubling/`1h`-cap schedule, compare the current time to the retry deadline, stop when expired, sleep for the smaller of the delay and remaining window, write the safe stderr progress line with that actual sleep duration, and run the next pass. Do not reset the delay sequence on partial success. Return the existing cancellation error immediately if the caller context cancels during a pass or sleep.
+- [x] Retain terminal `invalid_blob` results across passes without reading the blob again. Retry only shares whose status is `unseal_failed`, `invalid_passphrase`, or `mount_failed`. Stop early when no retryable failures remain even if the window has time left.
+- [x] Print text and JSON results only after the final pass, in config order. Keep the existing aggregate nonzero error when any final status is not `mounted`.
+- [x] Add deterministic retry tests with fake clock and recording sleep covering: `2m`, `4m`, `8m`, `16m`, `32m`, `1h`, `1h` delays; partial success does not reset backoff; truncated final sleep and boundary pass; no pass after deadline; zero window runs one pass; negative flag rejected; cancellation during sleep and during pass; retry recovery to zero exit; terminal `invalid_blob` mixed with a retryable share; per-pass mount snapshot skip; JSON single document; text final-pass lines; progress line content and absence when no retry is scheduled; no secret or diagnostic leakage in stdout, stderr, or JSON; per-endpoint and mount deadlines still present.
+- [x] Run `go test ./cmd/azath/... -race -count=1`.
 
 ### Task 4: Update boot helper, reference docs, and AGENTS.md
 
 Files: `deploy/synology/azath-unseal.sh`, `cmd/azath/synology_script_test.go`, `docs/runbooks/synology.md`, `docs/reference/clients.md`, `docs/reference/runtime.md`, `docs/reference/installer.md`, `docs/deployment.md`, `docs/testing.md`, `AGENTS.md`.
 
-- [ ] Change `deploy/synology/azath-unseal.sh` to invoke `azath synology --config /etc/azath/client-synology.yaml --retry-for 12h`. Keep the single invocation, log redirection, `set -eu`, and exit propagation.
-- [ ] Update `TestSynologyScriptSingleInvocation` to expect `--retry-for 12h`, retain both success and failure cases, and check partial results still reach the log. Add a check that the script remains valid with `sh -n` and shellcheck when available.
-- [ ] In `docs/runbooks/synology.md`, document the helper's 12-hour retry window, backoff schedule, first two hours versus overnight cadence, skipped mounted shares, final-only log results plus retry progress lines, and manual rerun behavior after partial failure.
-- [ ] In `docs/reference/clients.md`, document the full `--retry-for` contract, outcome retry table, backoff schedule, deadline and cancellation rules, terminal `invalid_blob`, final-only stdout/JSON, and stderr progress format. Keep the live DSM validation limit explicit.
-- [ ] In `docs/reference/runtime.md`, update the Synology client bullets with `--retry-for`, default `0s`, backoff cap, retry window behavior, and unchanged per-endpoint and mount deadlines.
-- [ ] In `docs/reference/installer.md` and `docs/deployment.md`, state that the boot helper invokes `azath synology` once with `--retry-for 12h` and that already-mounted shares are skipped without prompts.
-- [ ] In `docs/testing.md`, update Docker coverage and limits: the helper argument is covered by the script test; retry backoff and mount-state skipping positives are unit-tested; Docker covers command wiring and existing unlock/failure flows but not DSM mount state or 12-hour wall-clock behavior.
-- [ ] In `AGENTS.md`, replace the Synology CLI contract with the new behavior: `/proc/self/mountinfo` mount-state snapshot and fail-closed errors, skip already-mounted shares, `--retry-for` default `0s`, `2m` doubling to `1h` cap, terminal `invalid_blob`, final-only stdout/JSON with safe stderr progress, unchanged fixed `synoshare --enc_mount` call and one-minute mount deadline, unchanged endpoint failover rules, and the narrow internal seam wording. Keep the Docker E2E and test conventions current.
-- [ ] Run the full verification commands below.
+- [x] Change `deploy/synology/azath-unseal.sh` to invoke `azath synology --config /etc/azath/client-synology.yaml --retry-for 12h`. Keep the single invocation, log redirection, `set -eu`, and exit propagation.
+- [x] Update `TestSynologyScriptSingleInvocation` to expect `--retry-for 12h`, retain both success and failure cases, and check partial results still reach the log. Add a check that the script remains valid with `sh -n` and shellcheck when available.
+- [x] In `docs/runbooks/synology.md`, document the helper's 12-hour retry window, backoff schedule, first two hours versus overnight cadence, skipped mounted shares, final-only log results plus retry progress lines, and manual rerun behavior after partial failure.
+- [x] In `docs/reference/clients.md`, document the full `--retry-for` contract, outcome retry table, backoff schedule, deadline and cancellation rules, terminal `invalid_blob`, final-only stdout/JSON, and stderr progress format. Keep the live DSM validation limit explicit.
+- [x] In `docs/reference/runtime.md`, update the Synology client bullets with `--retry-for`, default `0s`, backoff cap, retry window behavior, and unchanged per-endpoint and mount deadlines.
+- [x] In `docs/reference/installer.md` and `docs/deployment.md`, state that the boot helper invokes `azath synology` once with `--retry-for 12h` and that already-mounted shares are skipped without prompts.
+- [x] In `docs/testing.md`, update Docker coverage and limits: the helper argument is covered by the script test; retry backoff and mount-state skipping positives are unit-tested; Docker covers command wiring and existing unlock/failure flows but not DSM mount state or 12-hour wall-clock behavior.
+- [x] In `AGENTS.md`, replace the Synology CLI contract with the new behavior: `/proc/self/mountinfo` mount-state snapshot and fail-closed errors, skip already-mounted shares, `--retry-for` default `0s`, `2m` doubling to `1h` cap, terminal `invalid_blob`, final-only stdout/JSON with safe stderr progress, unchanged fixed `synoshare --enc_mount` call and one-minute mount deadline, unchanged endpoint failover rules, and the narrow internal seam wording. Keep the Docker E2E and test conventions current.
+- [x] Run the full verification commands below.
 
 ## Verification commands
 

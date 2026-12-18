@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/maruina/azath/internal/config"
 	"github.com/maruina/azath/internal/crypto"
 	kms "github.com/siderolabs/kms-client/api/kms"
 	"github.com/spf13/cobra"
@@ -25,14 +26,22 @@ type mountShare func(context.Context, string, []byte) error
 type synologyDeps struct {
 	mount      mountShare
 	mountState func() (map[string]struct{}, error)
+	now        func() time.Time
+	sleep      func(context.Context, time.Duration) error
 }
 
-const maxMountInfoSize = 1 << 20
+const (
+	maxMountInfoSize  = 1 << 20
+	initialRetryDelay = 2 * time.Minute
+	maxRetryDelay     = time.Hour
+)
 
 func newSynologyCmd() *cobra.Command {
 	return newSynologyCmdWithDeps(synologyDeps{
 		mount:      mountSynologyShare,
 		mountState: readMountedShares,
+		now:        time.Now,
+		sleep:      sleepContext,
 	})
 }
 
@@ -40,6 +49,7 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 	var configPath string
 	var insecureDev bool
 	var timeout time.Duration
+	var retryFor time.Duration
 	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use: "synology --config <path>", Short: "Unlock configured Synology encrypted shares sequentially",
@@ -47,6 +57,9 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if timeout <= 0 || timeout > 30*time.Minute {
 				return errors.New("timeout must be positive and at most 30m")
+			}
+			if retryFor < 0 {
+				return errors.New("retry-for must be non-negative")
 			}
 			cfg, err := loadClientConfig(configPath)
 			if err != nil {
@@ -62,9 +75,46 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			mounted, err := deps.mountState()
-			if err != nil {
-				return fmt.Errorf("reading mount table: %w", err)
+			start := deps.now()
+			deadline := start.Add(retryFor)
+			retryDelay := initialRetryDelay
+			statuses := make([]string, len(cfg.Shares))
+			for {
+				mounted, err := deps.mountState()
+				if err != nil {
+					return fmt.Errorf("reading mount table: %w", err)
+				}
+				retryable, err := runSynologyPass(cmd.Context(), deps, cfg, mounted, statuses, timeout, insecureDev, rootCAs)
+				if err != nil {
+					return err
+				}
+				if retryFor == 0 || !retryable {
+					break
+				}
+				if err := cmd.Context().Err(); err != nil {
+					return fmt.Errorf("synology canceled: %w", err)
+				}
+				now := deps.now()
+				if !now.Before(deadline) {
+					break
+				}
+				sleepFor := retryDelay
+				if remaining := deadline.Sub(now); sleepFor > remaining {
+					sleepFor = remaining
+				}
+				if err := writeRetryProgress(cmd.ErrOrStderr(), sleepFor, cfg, statuses); err != nil {
+					return err
+				}
+				if err := deps.sleep(cmd.Context(), sleepFor); err != nil {
+					if ctxErr := cmd.Context().Err(); ctxErr != nil {
+						return fmt.Errorf("synology canceled: %w", ctxErr)
+					}
+					return fmt.Errorf("synology canceled: %w", err)
+				}
+				if err := cmd.Context().Err(); err != nil {
+					return fmt.Errorf("synology canceled: %w", err)
+				}
+				retryDelay = nextRetryDelay(retryDelay)
 			}
 			failed := false
 			type shareResultJSON struct {
@@ -72,52 +122,15 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 				Status string `json:"status"`
 			}
 			var jsonResults []shareResultJSON
-			for _, share := range cfg.Shares {
-				if err := cmd.Context().Err(); err != nil {
-					return fmt.Errorf("synology canceled: %w", err)
-				}
-				result := "mounted"
-				if _, ok := mounted[share.Name]; !ok {
-					blob, err := readBlob(share.SealedBlob)
-					if err != nil {
-						result = "invalid_blob"
-					} else {
-						var plaintext []byte
-						for _, endpoint := range cfg.Endpoints {
-							if cmd.Context().Err() != nil {
-								break
-							}
-							plaintext, err = tryUnseal(cmd.Context(), endpoint, cfg.Device.UUID, blob, timeout, insecureDev, rootCAs)
-							if err == nil && len(plaintext) != 0 {
-								break
-							}
-						}
-						switch {
-						case err != nil || len(plaintext) == 0:
-							result = "unseal_failed"
-						case bytes.IndexByte(plaintext, 0) >= 0 || len(plaintext) > 4096:
-							result = "invalid_passphrase"
-						case cmd.Context().Err() != nil:
-							result = "canceled"
-						default:
-							mountCtx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
-							if deps.mount(mountCtx, share.Name, plaintext) != nil {
-								result = "mount_failed"
-							}
-							cancel()
-						}
-						crypto.Zero(plaintext)
-					}
-				}
+			for i, share := range cfg.Shares {
+				result := statuses[i]
 				if result != "mounted" {
 					failed = true
 				}
 				if jsonOutput {
 					jsonResults = append(jsonResults, shareResultJSON{Name: share.Name, Status: result})
-				} else {
-					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", share.Name, result); err != nil {
-						return fmt.Errorf("writing share result: %w", err)
-					}
+				} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", share.Name, result); err != nil {
+					return fmt.Errorf("writing share result: %w", err)
 				}
 			}
 			if jsonOutput {
@@ -141,9 +154,116 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 	cmd.Flags().StringVar(&configPath, "config", "", "shared client config path")
 	_ = cmd.MarkFlagRequired("config")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "per-endpoint approval deadline (maximum 30m)")
+	cmd.Flags().DurationVar(&retryFor, "retry-for", 0, "retry window for failed shares (0s disables retries)")
 	cmd.Flags().BoolVar(&insecureDev, "insecure-dev", false, "use plaintext h2c for local tests")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output results in JSON format")
 	return cmd
+}
+
+func runSynologyPass(ctx context.Context, deps synologyDeps, cfg *config.ClientConfig, mounted map[string]struct{}, statuses []string, timeout time.Duration, insecureDev bool, rootCAs *x509.CertPool) (bool, error) {
+	retryable := false
+	for i, share := range cfg.Shares {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("synology canceled: %w", err)
+		}
+		if statuses[i] == "invalid_blob" {
+			continue
+		}
+		status := "mounted"
+		if _, ok := mounted[share.Name]; !ok {
+			var err error
+			status, err = unsealAndMountShare(ctx, deps, cfg, share, timeout, insecureDev, rootCAs)
+			if err != nil {
+				return false, err
+			}
+		}
+		statuses[i] = status
+		if isRetryableStatus(status) {
+			retryable = true
+		}
+	}
+	return retryable, nil
+}
+
+func unsealAndMountShare(ctx context.Context, deps synologyDeps, cfg *config.ClientConfig, share config.ShareConfig, timeout time.Duration, insecureDev bool, rootCAs *x509.CertPool) (string, error) {
+	blob, err := readBlob(share.SealedBlob)
+	if err != nil {
+		return "invalid_blob", nil
+	}
+	var plaintext []byte
+	defer crypto.ZeroOnReturn(&plaintext)
+	for _, endpoint := range cfg.Endpoints {
+		if ctx.Err() != nil {
+			break
+		}
+		plaintext, err = tryUnseal(ctx, endpoint, cfg.Device.UUID, blob, timeout, insecureDev, rootCAs)
+		if err == nil && len(plaintext) != 0 {
+			break
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", fmt.Errorf("synology canceled: %w", ctxErr)
+	}
+	switch {
+	case err != nil || len(plaintext) == 0:
+		return "unseal_failed", nil
+	case bytes.IndexByte(plaintext, 0) >= 0 || len(plaintext) > 4096:
+		return "invalid_passphrase", nil
+	default:
+		mountCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		mountErr := deps.mount(mountCtx, share.Name, plaintext)
+		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("synology canceled: %w", ctxErr)
+		}
+		if mountErr != nil {
+			return "mount_failed", nil
+		}
+		return "mounted", nil
+	}
+}
+
+func isRetryableStatus(status string) bool {
+	switch status {
+	case "unseal_failed", "invalid_passphrase", "mount_failed":
+		return true
+	default:
+		return false
+	}
+}
+
+func nextRetryDelay(delay time.Duration) time.Duration {
+	delay *= 2
+	if delay > maxRetryDelay {
+		return maxRetryDelay
+	}
+	return delay
+}
+
+func writeRetryProgress(w io.Writer, delay time.Duration, cfg *config.ClientConfig, statuses []string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "retrying in %s:", delay)
+	for i, share := range cfg.Shares {
+		if isRetryableStatus(statuses[i]) {
+			fmt.Fprintf(&b, " %s=%s", share.Name, statuses[i])
+		}
+	}
+	b.WriteByte('\n')
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("writing retry progress: %w", err)
+	}
+	return nil
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("sleep interrupted: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
 }
 
 func readMountedShares() (map[string]struct{}, error) {
@@ -183,7 +303,7 @@ func decodeMountPath(path string) string {
 		if path[i] == '\\' && i+3 < len(path) && isOctal(path[i+1]) && isOctal(path[i+2]) && isOctal(path[i+3]) {
 			value := int(path[i+1]-'0')*64 + int(path[i+2]-'0')*8 + int(path[i+3]-'0')
 			if value <= 0xff {
-				b.WriteByte(byte(value))
+				b.WriteByte(byte(value)) // #nosec G115 -- value is bounded to one byte above
 				i += 3
 				continue
 			}

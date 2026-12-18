@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	kms "github.com/siderolabs/kms-client/api/kms"
 	"google.golang.org/grpc"
@@ -156,6 +157,8 @@ func TestSynologySkipsMountedShares(t *testing.T) {
 	var mounted []string
 	snapshots := 0
 	deps := synologyDeps{
+		now:   time.Now,
+		sleep: sleepContext,
 		mount: func(_ context.Context, name string, _ []byte) error {
 			mounted = append(mounted, name)
 			return nil
@@ -196,6 +199,8 @@ func TestSynologyAllSharesMountedExitsZero(t *testing.T) {
 
 	mounts := 0
 	deps := synologyDeps{
+		now:   time.Now,
+		sleep: sleepContext,
 		mount: func(context.Context, string, []byte) error { mounts++; return nil },
 		mountState: func() (map[string]struct{}, error) {
 			return map[string]struct{}{"homes": {}, "media": {}}, nil
@@ -233,6 +238,8 @@ func TestSynologyMountedShareSkipsInvalidBlob(t *testing.T) {
 
 	mounts := 0
 	deps := synologyDeps{
+		now:        time.Now,
+		sleep:      sleepContext,
 		mount:      func(context.Context, string, []byte) error { mounts++; return nil },
 		mountState: func() (map[string]struct{}, error) { return map[string]struct{}{"homes": {}}, nil },
 	}
@@ -261,6 +268,8 @@ func TestSynologyMountStateErrorFailsClosed(t *testing.T) {
 
 	mounts := 0
 	deps := synologyDeps{
+		now:   time.Now,
+		sleep: sleepContext,
 		mount: func(context.Context, string, []byte) error { mounts++; return nil },
 		mountState: func() (map[string]struct{}, error) {
 			return nil, errors.New("cannot open input file")
@@ -288,6 +297,8 @@ func TestSynologyMountedSkipJSONDocument(t *testing.T) {
 
 	mounts := 0
 	deps := synologyDeps{
+		now:   time.Now,
+		sleep: sleepContext,
 		mount: func(context.Context, string, []byte) error { mounts++; return nil },
 		mountState: func() (map[string]struct{}, error) {
 			return map[string]struct{}{"homes": {}}, nil
