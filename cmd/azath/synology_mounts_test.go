@@ -8,18 +8,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	kms "github.com/siderolabs/kms-client/api/kms"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 func TestParseMountedShares(t *testing.T) {
@@ -100,32 +93,9 @@ func TestReadMountedSharesFromErrors(t *testing.T) {
 	}
 }
 
-type countingUnsealer struct {
-	kms.UnimplementedKMSServiceServer
-	plaintext []byte
-	calls     atomic.Int64
-}
-
-func (c *countingUnsealer) Seal(context.Context, *kms.Request) (*kms.Response, error) {
-	return nil, status.Error(codes.Unimplemented, "seal not implemented")
-}
-
-func (c *countingUnsealer) Unseal(context.Context, *kms.Request) (*kms.Response, error) {
-	c.calls.Add(1)
-	return &kms.Response{Data: append([]byte(nil), c.plaintext...)}, nil
-}
-
-func startCountingUnsealer(t *testing.T, plaintext []byte) (string, *countingUnsealer, func()) {
+func startCountingUnsealer(t *testing.T, plaintext []byte) (string, *scriptedUnsealer, func()) {
 	t.Helper()
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("creating listener: %v", err)
-	}
-	srv := grpc.NewServer()
-	fake := &countingUnsealer{plaintext: plaintext}
-	kms.RegisterKMSServiceServer(srv, fake)
-	go func() { _ = srv.Serve(lis) }()
-	return lis.Addr().String(), fake, func() { srv.Stop() }
+	return startScriptedUnsealer(t, func(int64) ([]byte, error) { return plaintext, nil })
 }
 
 func writeSynologyShares(t *testing.T, cfg string, names ...string) {
