@@ -58,22 +58,25 @@ Confirmed code facts:
 | 7 | `test-drive/staging` | On the DSM 7.2 NAS with `/tmp` mounted `noexec`, the published release installer completes, installs `/usr/local/bin/azath` with mode `0755`, leaves no stage file, and preserves operator-owned `/etc/azath` data. | Post-publication validation on the NAS recorded in issue #56. |
 
 ### Slice 1: Stage and verify the installer candidate
+
+**Execution writer:** opencode-go/deepseek-v4.1-flash
+
 ### Task 1: Stage and verify the candidate under `/usr/local/bin`
 Files: `deploy/scripts/install.sh`, `deploy/scripts/install_test.sh`.
 
-- [ ] In `deploy/scripts/install.sh`, stop checking the extracted candidate with `-x` and stop executing `$CANDIDATE_PATH`. Keep extraction of the required archive members in `$TMPDIR`, and remove the `extracted azath binary is not executable` failure branch.
-- [ ] After extraction, ensure `$BINARY_DIR` exists, allocate `$BINARY_STAGE` with `mktemp "$BINARY_DIR/.azath.XXXXXX"` before copying, copy `$CANDIDATE_PATH` to `$BINARY_STAGE`, set mode `0700`, and execute `"$BINARY_STAGE" --version` to obtain `CANDIDATE_IDENTITY`. Assign `BINARY_STAGE` before the copy so `cleanup` removes a partial or failed stage on exit, error, and signal.
-- [ ] Change `replace_binary` to reuse the existing verified `$BINARY_STAGE`: set mode `0755`, atomically move it to `$BINARY_PATH`, and clear `BINARY_STAGE` after success. If `CANDIDATE_IDENTITY` matches `INSTALLED_IDENTITY`, remove `$BINARY_STAGE` and clear it without modifying the installed binary. Keep the candidate verification before platform reconciliation, and keep the previous binary intact when candidate verification or later steps fail.
-- [ ] Extend `write_candidate` in `deploy/scripts/install_test.sh` to record the path used for `--version` when a test logging path is set. Add a scenario with a `0644` `azath` archive member that expects successful install with final mode `0755`; replace `scenario_candidate_not_executable` with this scenario and register the replacement in the scenario list and dispatch case.
-- [ ] Add or extend scenarios to prove that candidate verification executes from `/usr/local/bin/.azath.*` and not from `$TEST_WORK/installer-tmp`, that a same-identity rerun preserves the installed inode and mode and removes the stage, and that candidate failure, rename failure, daemon-reload failure, indeterminate service state, and `TERM` during download leave no staging file. Keep `assert_no_binary_stage` coverage and verify previous-binary preservation where a previous install exists.
-- [ ] Run all verification commands below and confirm each succeeds.
+- [x] In `deploy/scripts/install.sh`, stop checking the extracted candidate with `-x` and stop executing `$CANDIDATE_PATH`. Keep extraction of the required archive members in `$TMPDIR`, and remove the `extracted azath binary is not executable` failure branch.
+- [x] After extraction, ensure `$BINARY_DIR` exists, allocate `$BINARY_STAGE` with `mktemp "$BINARY_DIR/.azath.XXXXXX"` before copying, copy `$CANDIDATE_PATH` to `$BINARY_STAGE`, set mode `0700`, and execute `"$BINARY_STAGE" --version` to obtain `CANDIDATE_IDENTITY`. Assign `BINARY_STAGE` before the copy so `cleanup` removes a partial or failed stage on exit, error, and signal.
+- [x] Change `replace_binary` to reuse the existing verified `$BINARY_STAGE`: set mode `0755`, atomically move it to `$BINARY_PATH`, and clear `BINARY_STAGE` after success. If `CANDIDATE_IDENTITY` matches `INSTALLED_IDENTITY`, remove `$BINARY_STAGE` and clear it without modifying the installed binary. Keep the candidate verification before platform reconciliation, and keep the previous binary intact when candidate verification or later steps fail.
+- [x] Extend `write_candidate` in `deploy/scripts/install_test.sh` to record the path used for `--version` when a test logging path is set. Add a scenario with a `0644` `azath` archive member that expects successful install with final mode `0755`; replace `scenario_candidate_not_executable` with this scenario and register the replacement in the scenario list and dispatch case.
+- [x] Add or extend scenarios to prove that candidate verification executes from `/usr/local/bin/.azath.*` and not from `$TEST_WORK/installer-tmp`, that a same-identity rerun preserves the installed inode and mode and removes the stage, and that candidate failure, rename failure, daemon-reload failure, indeterminate service state, and `TERM` during download leave no staging file. Keep `assert_no_binary_stage` coverage and verify previous-binary preservation where a previous install exists.
+- [x] Run all verification commands below and confirm each succeeds.
 
 ### Task 2: Document candidate staging and update `AGENTS.md`
 Files: `docs/reference/installer.md`, `AGENTS.md`.
 
-- [ ] Update `docs/reference/installer.md` for both platform sections: the installer downloads and extracts into a temporary directory that needs write and read access but no execute permission; it copies the candidate to a root-only staging file in `/usr/local/bin`; it verifies `azath --version` from that staged file before replacement; it sets the final binary mode to `0755`; and it removes the staging file on same-identity runs, failures, and signals.
-- [ ] Add the installer staging invariant under the Deploy section in `AGENTS.md`: verify the candidate from a root-only file staged in `/usr/local/bin`, never execute from the temporary directory, and keep the Debian and BusyBox installer validation commands.
-- [ ] Re-read both documents against the implemented behavior and confirm the verification commands below still match the recorded instructions.
+- [x] Update `docs/reference/installer.md` for both platform sections: the installer downloads and extracts into a temporary directory that needs write and read access but no execute permission; it copies the candidate to a root-only staging file in `/usr/local/bin`; it verifies `azath --version` from that staged file before replacement; it sets the final binary mode to `0755`; and it removes the staging file on same-identity runs, failures, and signals.
+- [x] Add the installer staging invariant under the Deploy section in `AGENTS.md`: verify the candidate from a root-only file staged in `/usr/local/bin`, never execute from the temporary directory, and keep the Debian and BusyBox installer validation commands.
+- [x] Re-read both documents against the implemented behavior and confirm the verification commands below still match the recorded instructions.
 
 ## Test strategy and validation limits
 The container suites provide the deterministic contract checks. The `0644` archive-member scenario proves the installer no longer depends on tar preserving executable bits. The candidate-path assertion proves the installer does not execute from the temporary directory, which is the property that fails under a `noexec` mount.

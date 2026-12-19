@@ -336,6 +336,9 @@ write_candidate() {
   cat > "$MOCK_FIXTURE_DIR/azath" <<EOF
 #!/bin/sh
 if [ "\${1:-}" = "--version" ]; then
+  if [ -n "\${MOCK_CANDIDATE_PATH_LOG:-}" ]; then
+    printf '%s\\n' "\$0" >> "\$MOCK_CANDIDATE_PATH_LOG"
+  fi
   printf '%s (commit: test)\\n' '$fixture_version'
   exit '$candidate_version_status'
 fi
@@ -394,6 +397,7 @@ run_installer() {
     MOCK_CURL_BLOCK="${MOCK_CURL_BLOCK:-0}" \
     MOCK_CURL_STARTED_FILE="${MOCK_CURL_STARTED_FILE:-}" \
     MOCK_MV_FAIL_DESTINATION="${MOCK_MV_FAIL_DESTINATION:-}" \
+    MOCK_CANDIDATE_PATH_LOG="${MOCK_CANDIDATE_PATH_LOG:-}" \
     MOCK_MKTEMP_DIR="$TEST_WORK/installer-tmp" \
     AZATH_VERSION="${AZATH_VERSION:-}" \
     /bin/sh "$INSTALLER" >"$STDOUT_FILE" 2>"$STDERR_FILE" || TEST_RC=$?
@@ -417,6 +421,7 @@ run_installer_async() {
     MOCK_CURL_BLOCK="${MOCK_CURL_BLOCK:-0}" \
     MOCK_CURL_STARTED_FILE="${MOCK_CURL_STARTED_FILE:-}" \
     MOCK_MV_FAIL_DESTINATION="${MOCK_MV_FAIL_DESTINATION:-}" \
+    MOCK_CANDIDATE_PATH_LOG="${MOCK_CANDIDATE_PATH_LOG:-}" \
     MOCK_MKTEMP_DIR="$TEST_WORK/installer-tmp" \
     AZATH_VERSION="${AZATH_VERSION:-}" \
     /bin/sh "$INSTALLER" >"$STDOUT_FILE" 2>"$STDERR_FILE" &
@@ -502,6 +507,7 @@ begin_scenario() {
   MOCK_CURL_BLOCK=0
   MOCK_CURL_STARTED_FILE=
   MOCK_MV_FAIL_DESTINATION=
+  MOCK_CANDIDATE_PATH_LOG=
   AZATH_VERSION=
 }
 
@@ -697,27 +703,56 @@ scenario_archive_missing_debian_unit() {
   assert_stderr_contains archive_missing_debian_unit 'failed to extract required Debian archive members'
 }
 
-scenario_candidate_not_executable() {
+scenario_candidate_mode_0644() {
   begin_scenario
   write_dsm_release
   create_release_fixtures v1.2.3
   chmod 644 "$MOCK_FIXTURE_DIR/azath"
   rebuild_stable_archives azath deploy/systemd/azath.service
   run_installer
-  assert_failure candidate_not_executable
-  assert_no_installation candidate_not_executable
-  assert_stderr_contains candidate_not_executable 'extracted azath binary is not executable'
+  if [ "$TEST_RC" -ne 0 ]; then
+    fail "candidate_mode_0644: expected successful installation, got $(cat "$STDERR_FILE")"
+  fi
+  [ -x /usr/local/bin/azath ] || fail 'candidate_mode_0644: missing executable'
+  [ "$(stat -c '%a' /usr/local/bin/azath)" = 755 ] || fail 'candidate_mode_0644: binary mode is not 0755'
+  [ "$(/usr/local/bin/azath --version)" = 'v1.2.3 (commit: test)' ] || fail 'candidate_mode_0644: wrong candidate identity'
+  assert_no_binary_stage candidate_mode_0644
+}
+
+scenario_candidate_staged_path() {
+  begin_scenario
+  write_dsm_release
+  create_release_fixtures v1.2.3
+  MOCK_CANDIDATE_PATH_LOG="$TEST_WORK/candidate-paths"
+  run_installer
+  [ "$TEST_RC" -eq 0 ] || fail 'candidate_staged_path: expected successful installation'
+  if [ ! -f "$MOCK_CANDIDATE_PATH_LOG" ]; then
+    fail 'candidate_staged_path: candidate was not invoked'
+  else
+    if ! grep -Eq '^/usr/local/bin/\.azath\.' "$MOCK_CANDIDATE_PATH_LOG"; then
+      fail "candidate_staged_path: did not verify from staged path: $(cat "$MOCK_CANDIDATE_PATH_LOG")"
+    fi
+    if grep -Fq "$TEST_WORK/installer-tmp" "$MOCK_CANDIDATE_PATH_LOG"; then
+      fail 'candidate_staged_path: executed candidate from temporary directory'
+    fi
+  fi
+  assert_no_binary_stage candidate_staged_path
 }
 
 scenario_candidate_version_failure() {
   begin_scenario
   write_dsm_release
   create_release_fixtures v1.2.3
-  write_candidate v1.2.3 1
+  run_installer
+  [ "$TEST_RC" -eq 0 ] || fail 'candidate_version_failure: baseline installation failed'
+  write_candidate v1.2.4 1
   rebuild_stable_archives azath deploy/systemd/azath.service
+  setup_mocks
   run_installer
   assert_failure candidate_version_failure
-  assert_no_installation candidate_version_failure
+  [ "$(/usr/local/bin/azath --version)" = 'v1.2.3 (commit: test)' ] || fail 'candidate_version_failure: replaced the existing binary'
+  assert_no_binary_stage candidate_version_failure
+  [ ! -e "$TEST_WORK/installer-tmp" ] || fail 'candidate_version_failure: did not remove temporary directory'
   assert_stderr_contains candidate_version_failure 'candidate azath --version failed'
 }
 
@@ -747,6 +782,7 @@ scenario_cleanup_on_term() {
   assert_failure cleanup_on_term
   [ ! -e "$temporary_directory" ] || fail 'cleanup_on_term: did not remove temporary directory'
   [ "$(/usr/local/bin/azath --version)" = 'v1.2.3 (commit: test)' ] || fail 'cleanup_on_term: changed installed binary'
+  assert_no_binary_stage cleanup_on_term
 }
 
 scenario_pinned_stable_download() {  begin_scenario
@@ -808,14 +844,17 @@ scenario_dsm_same_identity() {
   write_dsm_release
   create_release_fixtures v1.2.3
   run_installer
+  [ "$TEST_RC" -eq 0 ] || fail 'dsm_same_identity: baseline installation failed'
   first_inode=$(stat -c '%i' /usr/local/bin/azath)
+  first_mode=$(stat -c '%a' /usr/local/bin/azath)
   setup_mocks
   run_installer
-  [ "$TEST_RC" -ne 0 ] && fail 'dsm_same_identity: expected success'
+  [ "$TEST_RC" -eq 0 ] || fail 'dsm_same_identity: expected success'
   [ "$(stat -c '%i' /usr/local/bin/azath)" = "$first_inode" ] || fail 'dsm_same_identity: replaced binary'
-  if grep -Fq '/usr/local/bin/.azath.' "$MOCK_LOG"; then
-    fail 'dsm_same_identity: staged a matching binary'
-  fi
+  [ "$(stat -c '%a' /usr/local/bin/azath)" = "$first_mode" ] || fail 'dsm_same_identity: changed binary mode'
+  assert_log_contains dsm_same_identity '/usr/local/bin/.azath.'
+  assert_no_binary_stage dsm_same_identity
+  assert_stderr_contains dsm_same_identity 'Requested identity is already installed: v1.2.3 (commit: test)'
 }
 
 scenario_dsm_changed_identity() {
@@ -846,6 +885,7 @@ scenario_rename_failure_preserves_binary() {
   assert_failure rename_failure_preserves_binary
   [ "$(/usr/local/bin/azath --version)" = 'v1.2.3 (commit: test)' ] || fail 'rename_failure_preserves_binary: replaced the old binary'
   assert_no_binary_stage rename_failure_preserves_binary
+  [ ! -e "$TEST_WORK/installer-tmp" ] || fail 'rename_failure_preserves_binary: did not remove temporary directory'
   assert_stderr_contains rename_failure_preserves_binary 'failed to replace azath binary'
 }
 
@@ -989,6 +1029,7 @@ scenario_daemon_reload_failure_preserves_binary() {
   assert_failure daemon_reload_failure_preserves_binary
   [ "$(/usr/local/bin/azath --version)" = 'v1.2.3 (commit: test)' ] || fail 'daemon_reload_failure_preserves_binary: replaced the old binary'
   assert_no_binary_stage daemon_reload_failure_preserves_binary
+  [ ! -e "$TEST_WORK/installer-tmp" ] || fail 'daemon_reload_failure_preserves_binary: did not remove temporary directory'
   assert_stderr_contains daemon_reload_failure_preserves_binary 'systemd daemon reload failed; binary activation did not begin'
 }
 
@@ -1116,6 +1157,8 @@ scenario_debian_indeterminate_state() {
   run_installer
   assert_failure debian_indeterminate_state
   [ "$(/usr/local/bin/azath --version)" = 'v1.2.3 (commit: test)' ] || fail 'debian_indeterminate_state: replaced binary'
+  assert_no_binary_stage debian_indeterminate_state
+  [ ! -e "$TEST_WORK/installer-tmp" ] || fail 'debian_indeterminate_state: did not remove temporary directory'
   assert_stderr_contains debian_indeterminate_state 'could not determine azath.service state'
 }
 
@@ -1141,12 +1184,12 @@ main() {
   trap cleanup EXIT HUP INT TERM
 
   if [ "$#" -eq 0 ]; then
-    set -- root_required invalid_version debian13 dsm7 ambiguous_platform unsupported_platform architecture_mapping unsupported_architecture missing_dependency dsm_without_server_commands latest_stable_download checksum_missing checksum_duplicate checksum_mismatch archive_malformed archive_missing_binary archive_missing_debian_unit candidate_not_executable candidate_version_failure cleanup_on_term pinned_stable_download pinned_legacy_404 pinned_no_fallback_on_other_error dsm_fresh_install dsm_same_identity dsm_changed_identity rename_failure_preserves_binary dsm_preserves_operator_files debian_fresh_scaffolding debian_existing_account_directory debian_operator_unit_preserved debian_same_unit_no_reload debian_changed_unit_reload_once daemon_reload_failure_preserves_binary debian_legacy_existing_unit debian_legacy_fresh_warning debian_active_upgrade debian_inactive_upgrade debian_absent_upgrade debian_restart_failure debian_same_identity_active debian_indeterminate_state
+    set -- root_required invalid_version debian13 dsm7 ambiguous_platform unsupported_platform architecture_mapping unsupported_architecture missing_dependency dsm_without_server_commands latest_stable_download checksum_missing checksum_duplicate checksum_mismatch archive_malformed archive_missing_binary archive_missing_debian_unit candidate_mode_0644 candidate_staged_path candidate_version_failure cleanup_on_term pinned_stable_download pinned_legacy_404 pinned_no_fallback_on_other_error dsm_fresh_install dsm_same_identity dsm_changed_identity rename_failure_preserves_binary dsm_preserves_operator_files debian_fresh_scaffolding debian_existing_account_directory debian_operator_unit_preserved debian_same_unit_no_reload debian_changed_unit_reload_once daemon_reload_failure_preserves_binary debian_legacy_existing_unit debian_legacy_fresh_warning debian_active_upgrade debian_inactive_upgrade debian_absent_upgrade debian_restart_failure debian_same_identity_active debian_indeterminate_state
   fi
 
   for scenario_name in "$@"; do
     case "$scenario_name" in
-      root_required|invalid_version|debian13|dsm7|ambiguous_platform|unsupported_platform|architecture_mapping|unsupported_architecture|missing_dependency|dsm_without_server_commands|latest_stable_download|checksum_missing|checksum_duplicate|checksum_mismatch|archive_malformed|archive_missing_binary|archive_missing_debian_unit|candidate_not_executable|candidate_version_failure|cleanup_on_term|pinned_stable_download|pinned_legacy_404|pinned_no_fallback_on_other_error|dsm_fresh_install|dsm_same_identity|dsm_changed_identity|rename_failure_preserves_binary|dsm_preserves_operator_files|debian_fresh_scaffolding|debian_existing_account_directory|debian_operator_unit_preserved|debian_same_unit_no_reload|debian_changed_unit_reload_once|daemon_reload_failure_preserves_binary|debian_legacy_existing_unit|debian_legacy_fresh_warning|debian_active_upgrade|debian_inactive_upgrade|debian_absent_upgrade|debian_restart_failure|debian_same_identity_active|debian_indeterminate_state)
+      root_required|invalid_version|debian13|dsm7|ambiguous_platform|unsupported_platform|architecture_mapping|unsupported_architecture|missing_dependency|dsm_without_server_commands|latest_stable_download|checksum_missing|checksum_duplicate|checksum_mismatch|archive_malformed|archive_missing_binary|archive_missing_debian_unit|candidate_mode_0644|candidate_staged_path|candidate_version_failure|cleanup_on_term|pinned_stable_download|pinned_legacy_404|pinned_no_fallback_on_other_error|dsm_fresh_install|dsm_same_identity|dsm_changed_identity|rename_failure_preserves_binary|dsm_preserves_operator_files|debian_fresh_scaffolding|debian_existing_account_directory|debian_operator_unit_preserved|debian_same_unit_no_reload|debian_changed_unit_reload_once|daemon_reload_failure_preserves_binary|debian_legacy_existing_unit|debian_legacy_fresh_warning|debian_active_upgrade|debian_inactive_upgrade|debian_absent_upgrade|debian_restart_failure|debian_same_identity_active|debian_indeterminate_state)
         run_scenario "$scenario_name"
         ;;
       *)

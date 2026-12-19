@@ -110,6 +110,7 @@ internal/
 
 ## Deploy
 - `deploy/` contains deployment examples and installer scripts. `cmd/azath/synology_script_test.go` reads the shipped Synology helper to test the `--retry-for 12h` invocation and per-share failure handling; preserve that coverage when changing the script.
+- Installer candidate staging: verify `azath --version` from a root-only staging file in `/usr/local/bin` and never execute the candidate from the temporary directory. Remove the staging file on same-identity runs, failures, and signals.
 - Installer validation: run `docker run --rm -e AZATH_INSTALL_TEST_CONTAINER=1 -v "$PWD:/src:ro" -w /src debian:13-slim dash deploy/scripts/install_test.sh`, then the equivalent `busybox:1.37` command with `sh`; run `sh -n` and `shellcheck --shell=sh` for both installer scripts.
 - Release validation: run `goreleaser check` and `goreleaser release --snapshot --clean`; assert stable archives contain only `azath` and `deploy/systemd/azath.service` and that checksums name both archives.
 - Releases are automatic: pushing to `main` runs semantic-release, and a merge containing `feat`, `fix`, `perf`, `revert`, or breaking commits publishes a tagged GoReleaser release. Never tag releases by hand. See `docs/releasing.md`.
