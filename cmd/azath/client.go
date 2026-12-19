@@ -51,6 +51,7 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 	var timeout time.Duration
 	var retryFor time.Duration
 	var jsonOutput bool
+	var statePath string
 	cmd := &cobra.Command{
 		Use: "synology --config <path>", Short: "Unlock configured Synology encrypted shares sequentially",
 		Args: cobra.NoArgs,
@@ -60,6 +61,11 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 			}
 			if retryFor < 0 {
 				return errors.New("retry-for must be non-negative")
+			}
+			if cmd.Flags().Changed("state-file") {
+				if err := validateStatePath(statePath); err != nil {
+					return err
+				}
 			}
 			cfg, err := loadClientConfig(configPath)
 			if err != nil {
@@ -87,6 +93,11 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 				retryable, err := runSynologyPass(cmd.Context(), deps, cfg, mounted, statuses, timeout, insecureDev, rootCAs)
 				if err != nil {
 					return err
+				}
+				if statePath != "" {
+					if err := writeSynologyStateFile(statePath, cfg, statuses, deps.now()); err != nil {
+						return err
+					}
 				}
 				if retryFor == 0 || !retryable {
 					break
@@ -157,6 +168,7 @@ func newSynologyCmdWithDeps(deps synologyDeps) *cobra.Command {
 	cmd.Flags().DurationVar(&retryFor, "retry-for", 0, "retry window for failed shares (0s disables retries)")
 	cmd.Flags().BoolVar(&insecureDev, "insecure-dev", false, "use plaintext h2c for local tests")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output results in JSON format")
+	cmd.Flags().StringVar(&statePath, "state-file", "", "node-exporter textfile path rewritten after each completed pass")
 	return cmd
 }
 

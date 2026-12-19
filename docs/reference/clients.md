@@ -24,6 +24,36 @@ The retry deadline is the command start time plus `--retry-for`. After a pass wi
 
 Each retry pass reads a fresh `/proc/self/mountinfo` snapshot. Text stdout emits one `<name>: <status>` line per configured share in config order after the final pass. `--json` emits one object with `success` and `shares` fields in the same order for the final pass. Before each scheduled retry sleep, the command writes one stderr line `retrying in <duration>: <name>=<status> ...` that lists retryable failed shares in config order and the actual sleep duration. No progress line is written when no retry runs. Stdout, stderr, and JSON do not include passphrases, sealed blob data, key material, endpoints, RPC errors, or subprocess diagnostics.
 
+### Textfile state
+
+`--state-file PATH` writes a node-exporter textfile after each completed pass. Without the flag, the command reads and writes no state file and all other behavior is unchanged. When the flag is set, an empty value, a NUL byte, or a path longer than 4096 bytes fails the command before the config is read.
+
+The file is Prometheus text format 0.0.4 with two metric families:
+
+```text
+# HELP azath_share_mounted Whether the configured share is mounted (1) or not (0).
+# TYPE azath_share_mounted gauge
+azath_share_mounted{share="homes"} 1
+azath_share_mounted{share="media"} 0
+# HELP azath_last_unseal_success_timestamp Unix time of the last completed pass with all configured shares mounted.
+# TYPE azath_last_unseal_success_timestamp gauge
+azath_last_unseal_success_timestamp 1700000000
+```
+
+Share samples appear in `shares` config order. A share is `1` only when its pass status is `mounted`, which includes shares already found in the mount snapshot; every other outcome is `0`. The command writes the file after every pass that completes without error, including retry passes, so monitoring sees failed shares during a `--retry-for` window instead of only after command exit. `azath_last_unseal_success_timestamp` is the pass completion time when every configured share is `mounted`; any other pass preserves the timestamp of the existing file at the same path, or `0` when that file is missing, unreadable, larger than 64 KiB, or has no valid non-negative decimal timestamp.
+
+| Event | File behavior |
+|---|---|
+| Flag absent | No file is read or written. |
+| Empty, NUL, or over-4096-byte value | Error before config load. |
+| Config, TLS CA, empty shares, or mount-table failure | Existing file unchanged. |
+| Pass completes, all shares `mounted` | Every share `1`, timestamp set to the pass completion time. |
+| Pass completes, any share not `mounted` | `1`/`0` per share, prior timestamp preserved. |
+| Write failure | `writing state file:` error; no later pass or retry sleep runs. |
+| Cancellation or error inside a pass | Existing file unchanged. |
+
+The command writes the file atomically through a temp file, fsync, rename, and directory fsync. The temp file name starts with `.azath-` and ends with `.tmp`, so a textfile collector that reads `*.prom` never reads a partial file. The file mode is `0644` regardless of umask because node-exporter commonly runs as an unprivileged user. The parent directory must already exist; the command does not create it.
+
 Live DSM 7.2 validation of the `/volume<digits>/<share>` mount-point shape remains pending. If DSM uses another mount-point shape, configured shares appear unmounted and the client attempts them; a missing or unreadable mount table still fails closed.
 
 ## TLS pinning
