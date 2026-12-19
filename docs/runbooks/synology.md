@@ -56,7 +56,39 @@ azath synology --config /etc/azath/client-synology.yaml
 
 Approve the waiting request in Telegram. The per-endpoint deadline is 10 minutes; `--timeout` accepts a positive duration up to 30 minutes. Each mount has a one-minute execution deadline. Shares already mounted at `/volume<digits>/<share>` report `mounted` without an Unseal RPC, Telegram prompt, or mount call. `--retry-for` defaults to `0s`, so a manual run makes one pass. With a positive `--retry-for`, retryable failed shares retry after `2m`, `4m`, `8m`, `16m`, `32m`, and then `1h` for every later retry until the window expires. The command prints only final share names and outcome codes after the final pass, writes one `retrying in <duration>: <name>=<status>` line to stderr before each scheduled retry sleep, continues after a failed share, and returns nonzero if any share fails. Cancellation stops further mounts and passes.
 
-Install `deploy/synology/azath-unseal.sh` as `/etc/azath/azath-unseal.sh`, make it executable, and create a root Boot-up task in DSM Control Panel > Task Scheduler. The helper makes one invocation with `--retry-for 12h` and writes safe final results and retry progress lines to `/var/log/azath-unseal.log`. The 12-hour window covers a delayed KMS server boot or a missed Telegram prompt. The first two hours retry after `2m`, `4m`, `8m`, `16m`, `32m`, and `1h` as needed; later retries wait `1h` each, so an overnight window produces roughly ten prompts instead of about 48. The log shows progress lines before each retry sleep and final share results when the command ends. A manual rerun reports `mounted` for shares that are already mounted without a Telegram prompt. Use `--retry-for 0` for a manual single pass.
+Install `deploy/synology/azath-unseal.sh` as `/etc/azath/azath-unseal.sh`, make it executable, and create a root Boot-up task in DSM Control Panel > Task Scheduler. The helper makes one invocation with `--retry-for 12h` and writes safe final results and retry progress lines to `/var/log/azath-unseal.log`. The 12-hour window covers a delayed KMS server boot or a missed Telegram prompt. The first two hours retry after `2m`, `4m`, `8m`, `16m`, `32m`, and `1h` as needed; later retries wait `1h` each, so an overnight window produces roughly ten prompts instead of about 48. The log shows progress lines before each retry sleep and final share results when the command ends. A manual rerun reports `mounted` for shares that are already mounted without a Telegram prompt. Use `--retry-for 0` for a manual single pass. To expose the mounted state to monitoring, add `--state-file` to the helper's `exec` line; see [Expose state to node-exporter](#expose-state-to-node-exporter).
+
+## Expose state to node-exporter
+
+`azath synology --state-file PATH` rewrites a node-exporter textfile after every completed pass, including retry passes, so monitoring sees failed shares while a `--retry-for` window is still running. To enable it on the NAS:
+
+1. Create the textfile directory before the first boot pass; the command does not create it:
+
+   ```sh
+   mkdir -p /var/lib/node_exporter/textfile
+   ```
+
+2. Add the flag to the `exec` line in the installed `/etc/azath/azath-unseal.sh` helper:
+
+   ```sh
+   exec "$AZATH" synology --config "$CONFIG" --retry-for 12h \
+     --state-file /var/lib/node_exporter/textfile/azath.prom
+   ```
+
+3. Run node-exporter with the same directory mounted: `--collector.textfile.directory=/var/lib/node_exporter/textfile`.
+
+The file mode is `0644` regardless of umask, so an unprivileged node-exporter can read it; keep the directory root-owned so only root can replace the file. The command writes through a temp file named `.azath-*.tmp` and renames it over the target, so the collector never reads a partial file.
+
+The file contains two metric families. Each configured share has one `azath_share_mounted` sample in config order: `1` when the share is mounted for that pass, `0` for any failure outcome. The `azath_last_unseal_success_timestamp` gauge is the Unix time of the last pass in which every configured share mounted; a pass with any failure keeps the previous value, and the file starts with `0`.
+
+Example queries:
+
+```promql
+azath_share_mounted == 0
+time() - azath_last_unseal_success_timestamp > 900
+```
+
+The file persists between runs, and the timestamp only resets when a pass fully succeeds, so a stopped helper ages the timestamp without changing share values. Alert on both a missing series and a stale timestamp: `absent(azath_share_mounted)` catches a helper that never wrote the file, and `time() - azath_last_unseal_success_timestamp > 900` catches a helper that stopped rewriting it. The command validates `--state-file` before loading the config: an empty value, a NUL byte, or a path longer than 4096 bytes fails before any pass.
 
 ## Handle failures
 If a share fails, inspect the reported outcome and correct the server, config, or blob problem before a manual rerun. A nonempty RPC response ends endpoint failover for that share. `invalid_blob` is terminal: the command reports it without retrying or re-reading the blob, while `unseal_failed`, `invalid_passphrase`, and `mount_failed` continue retrying until the window expires. A rerun reports already-mounted shares as `mounted` without a Telegram prompt, so inspect non-mounted failure outcomes.

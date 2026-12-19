@@ -18,6 +18,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 const deviceID = "550e8400-e29b-41d4-a716-446655440000"
@@ -314,8 +317,43 @@ gate:
 
 	clientContent := fmt.Sprintf("device:\n  name: synology\n  uuid: %s\nendpoints:\n  - https://localhost:8443\nshares:\n  - {name: homes, sealed_blob: %q}\n  - {name: media, sealed_blob: %q}\n", deviceID, blob, blob)
 	write(client, []byte(clientContent))
+	stateFile := filepath.Join(dir, "state.prom")
 	mount := func() error {
-		return command(t, "", "synology", "--config", client, "--timeout", "8s")
+		return command(t, "", "synology", "--config", client, "--timeout", "8s", "--state-file", stateFile)
+	}
+	stateShares := func(label string, want map[string]float64, wantTimestampZero bool) {
+		t.Helper()
+		content, err := os.ReadFile(stateFile)
+		if err != nil {
+			t.Fatalf("%s: reading state file: %v", label, err)
+		}
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		families, err := parser.TextToMetricFamilies(bytes.NewReader(content))
+		if err != nil {
+			t.Fatalf("%s: parsing state file: %v", label, err)
+		}
+		shares := families["azath_share_mounted"]
+		if shares == nil || len(shares.Metric) != len(want) {
+			t.Fatalf("%s: share samples = %+v, want %d", label, shares, len(want))
+		}
+		for _, metric := range shares.Metric {
+			name := metric.Label[0].GetValue()
+			value, ok := want[name]
+			if !ok || metric.Gauge.GetValue() != value {
+				t.Fatalf("%s: share %s = %v, want %v", label, name, metric.Gauge.GetValue(), value)
+			}
+		}
+		ts := families["azath_last_unseal_success_timestamp"]
+		if ts == nil || len(ts.Metric) != 1 {
+			t.Fatalf("%s: timestamp family missing", label)
+		}
+		got := ts.Metric[0].Gauge.GetValue()
+		if wantTimestampZero && got != 0 {
+			t.Fatalf("%s: timestamp = %v, want 0", label, got)
+		}
+		if !wantTimestampZero && got <= 0 {
+			t.Fatalf("%s: timestamp = %v, want nonzero", label, got)
+		}
 	}
 	denied := func(label string) {
 		t.Helper()
@@ -395,6 +433,7 @@ gate:
 	if denyEdit.ChatID != "111" || denyEdit.MessageID == 0 || !strings.Contains(denyEdit.Text, "\n\nDenied at ") || !strings.HasSuffix(denyEdit.Text, " UTC · synology") {
 		t.Fatalf("deny edit = %+v", denyEdit)
 	}
+	stateShares("denied pass", map[string]float64{"homes": 0}, true)
 	time.Sleep(150 * time.Millisecond)
 	write(client, []byte(clientContent))
 	state.mu.Lock()
@@ -411,6 +450,7 @@ gate:
 	if approveEdit.ChatID != "111" || approveEdit.MessageID == 0 || !strings.Contains(approveEdit.Text, "\n\nApproved at ") || !strings.HasSuffix(approveEdit.Text, " UTC · synology") {
 		t.Fatalf("approve edit = %+v", approveEdit)
 	}
+	stateShares("approved pass", map[string]float64{"homes": 1, "media": 1}, false)
 	state.replay(t, approveData, 42, 111)
 	waitFeedback(3, 3)
 	if got := lastAnswer(); got.Text != "Already decided · synology" {

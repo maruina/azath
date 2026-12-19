@@ -59,21 +59,32 @@ Material guidance: `Learning lookup` found no matching sections. `Writing the ti
 
 ## Tasks
 ### Task 1: Add mode-aware atomic file write
-- [ ] Change `internal/fsutil/atomic.go` so an exported mode-aware function takes the target path, bytes, and `os.FileMode`, creates the temp file in the target directory, applies the requested mode with `Chmod`, writes, fsyncs, closes, renames, and fsyncs the directory. Keep `fsutil.Write(path, data)` calling it with `0600` so config and seal writes keep their restrictive permissions.
-- [ ] Add `internal/fsutil/atomic_test.go` covering `0600` for `Write`, the requested mode including `0644` under a restrictive umask, replacement of an existing file, no leftover `.azath-*.tmp` on success or failure, and an error for a missing parent directory.
+- [x] Change `internal/fsutil/atomic.go` so an exported mode-aware function takes the target path, bytes, and `os.FileMode`, creates the temp file in the target directory, applies the requested mode with `Chmod`, writes, fsyncs, closes, renames, and fsyncs the directory. Keep `fsutil.Write(path, data)` calling it with `0600` so config and seal writes keep their restrictive permissions.
+- [x] Add `internal/fsutil/atomic_test.go` covering `0600` for `Write`, the requested mode including `0644` under a restrictive umask, replacement of an existing file, no leftover `.azath-*.tmp` on success or failure, and an error for a missing parent directory.
 
 ### Task 2: Write and read the synology state file
-- [ ] Add `--state-file` to `newSynologyCmdWithDeps`, validate its length/content before config loading when the flag is set, and leave the command behavior unchanged when it is absent.
-- [ ] Add pure rendering and bounded prior-timestamp parsing functions plus the write call after each pass that `runSynologyPass` completes without error, using `deps.now().Unix()` and `fsutil` with mode `0644`. Propagate a write error immediately as `writing state file: ...`.
-- [ ] Add focused tests in `cmd/azath` using `t.TempDir()`, the existing fake unsealer or mount/state seams, and injected `now`: success, partial failure, failure statuses, timestamp carry-forward and malformed prior file, retries with a failing then successful pass, write failure stopping retries, absent flag, invalid flag values, pre-pass errors, and cancellation. Parse the produced file with `github.com/prometheus/common/expfmt`; run `go mod tidy` to mark `github.com/prometheus/common` as a direct module requirement.
+- [x] Add `--state-file` to `newSynologyCmdWithDeps`, validate its length/content before config loading when the flag is set, and leave the command behavior unchanged when it is absent.
+- [x] Add pure rendering and bounded prior-timestamp parsing functions plus the write call after each pass that `runSynologyPass` completes without error, using `deps.now().Unix()` and `fsutil` with mode `0644`. Propagate a write error immediately as `writing state file: ...`.
+- [x] Add focused tests in `cmd/azath` using `t.TempDir()`, the existing fake unsealer or mount/state seams, and injected `now`: success, partial failure, failure statuses, timestamp carry-forward and malformed prior file, retries with a failing then successful pass, write failure stopping retries, absent flag, invalid flag values, pre-pass errors, and cancellation. Parse the produced file with `github.com/prometheus/common/expfmt`; run `go mod tidy` to mark `github.com/prometheus/common` as a direct module requirement.
 
 ### Task 3: Cover the flag in Docker E2E
-- [ ] Extend the synology section of `tests/docker/e2e_test.go` to pass `--state-file` with a container-local path, assert `0` values and timestamp `0` after the denied pass, and assert all shares `1` with a nonzero timestamp after the approved pass.
+- [x] Extend the synology section of `tests/docker/e2e_test.go` to pass `--state-file` with a container-local path, assert `0` values and timestamp `0` after the denied pass, and assert all shares `1` with a nonzero timestamp after the approved pass.
 
 ### Task 4: Update documentation and agent guidance
-- [ ] Update `docs/reference/clients.md` Synology section with the flag, output format, state table, mode, timestamp rules, parent-directory requirement, and per-pass retry write behavior.
-- [ ] Update `docs/runbooks/synology.md` with a node-exporter textfile how-to: add `--state-file /var/lib/node_exporter/textfile/azath.prom` to the installed helper's `exec` line, mount the same directory into node-exporter with `--collector.textfile.directory`, explain the `0644` read access, and show example query expressions for unmounted shares and a stale success timestamp.
-- [ ] Update `AGENTS.md` Synology CLI section and `docs/testing.md` Docker coverage text for the flag and the new checks.
+- [x] Update `docs/reference/clients.md` Synology section with the flag, output format, state table, mode, timestamp rules, parent-directory requirement, and per-pass retry write behavior.
+- [x] Update `docs/runbooks/synology.md` with a node-exporter textfile how-to: add `--state-file /var/lib/node_exporter/textfile/azath.prom` to the installed helper's `exec` line, mount the same directory into node-exporter with `--collector.textfile.directory`, explain the `0644` read access, and show example query expressions for unmounted shares and a stale success timestamp.
+- [x] Update `AGENTS.md` Synology CLI section and `docs/testing.md` Docker coverage text for the flag and the new checks.
+
+**Execution writer:** GLM-5.3-Flash (opencode-go/glm-5.3-flash)
+
+**Ledger notes:**
+- The Docker E2E denied pass observes one share (`homes`) because the denial flow intentionally uses a single-share config so no second waiting request can remain; the approved pass observes both `homes` and `media` as `1` with a nonzero timestamp. This satisfies the AC5 intent (share values `0` and timestamp `0`, then share values `1` and a nonzero timestamp) with the existing single-share denial design.
+- `go mod tidy` also removed stale `go.sum` hashes for older `golang.org/x/crypto`, `x/net`, and `x/sys` versions; no module version changed.
+- The mode-aware write is `fsutil.WriteMode`; platform umask tests use two tiny build-tagged files (`umask_unix.go`, `umask_other.go`) because `syscall.Umask` returns the old mask only on Unix.
+
+## Learning candidates
+
+- 2026-01-27: A parent test's `defer closeServer()` runs when the parent test function returns, which happens before parallel subtests resume, so a gRPC server started at parent level is already stopped when parallel subtests execute their RPCs and every unseal fails with `connection refused` — start shared servers per parallel subtest. — evidence: `cmd/azath/synology_state_test.go` `TestSynologyStateFilePriorFileProblemsYieldZeroTimestamp` comment, reproduced with a minimal parallel-subtest test returning `unseal_failed` until the server moved into each subtest.
 
 ## Documentation and AGENTS.md impact
 `docs/reference/clients.md`, `docs/runbooks/synology.md`, `docs/testing.md`, and `AGENTS.md` change because the command gains a flag, a file contract, and a deployment step. `deploy/synology/azath-unseal.sh` stays unchanged, so `cmd/azath/synology_script_test.go` and installer tests keep their current coverage. `examples/client-synology.yaml` stays unchanged because the flag is not config.

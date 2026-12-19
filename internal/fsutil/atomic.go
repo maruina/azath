@@ -7,11 +7,18 @@ import (
 	"path/filepath"
 )
 
-// Write writes data to path atomically: a temp file in the same directory is
-// created (0600), written, fsynced, renamed over the target, and the parent
+// Write writes data to path atomically with mode 0600, regardless of the
+// process umask. See WriteMode for the durability guarantees.
+func Write(path string, data []byte) error {
+	return WriteMode(path, data, 0o600)
+}
+
+// WriteMode writes data to path atomically with the requested file mode,
+// independent of the process umask: a temp file in the same directory is
+// created, chmodded, written, fsynced, renamed over the target, and the parent
 // directory is fsynced to make the new directory entry durable.
 // A crash at any point leaves either the old or new file fully intact.
-func Write(path string, data []byte) (retErr error) {
+func WriteMode(path string, data []byte, mode os.FileMode) (retErr error) {
 	dir := filepath.Dir(path)
 	tmp, createErr := os.CreateTemp(dir, ".azath-*.tmp")
 	if createErr != nil {
@@ -24,8 +31,8 @@ func Write(path string, data []byte) (retErr error) {
 		}
 	}()
 
-	// Enforce 0600 regardless of process umask.
-	if chmodErr := tmp.Chmod(0o600); chmodErr != nil {
+	// Enforce the requested mode regardless of process umask.
+	if chmodErr := tmp.Chmod(mode); chmodErr != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("setting temp file permissions: %w", chmodErr)
 	}
