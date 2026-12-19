@@ -1,6 +1,8 @@
 # Installer behavior
 The release-distributed installer supports Debian 13 servers and Synology DSM 7 clients on `amd64` and `arm64`. It installs `/usr/local/bin/azath` and requires root.
 
+The installer downloads release files and extracts the `azath` candidate in a temporary directory that needs read and write access but no execute permission. It copies the candidate to a root-only staging file matching `/usr/local/bin/.azath.*` and verifies `azath --version` from that staged file before replacement. It sets the installed binary mode to `0755`. A same-identity run, a failure, or a signal removes the staging file.
+
 ## Debian
 - The `azath` system group and `azath` system user (`nologin` shell, no home) if missing.
 - `/etc/azath` (mode `0700`, owned by `azath` and its primary group) if missing. Existing accounts and directory permissions are preserved.

@@ -221,10 +221,11 @@ extract_candidate() {
   fi
 
   CANDIDATE_PATH="$TMPDIR/azath"
-  if [ ! -x "$CANDIDATE_PATH" ]; then
-    die "extracted azath binary is not executable"
-  fi
-  if ! CANDIDATE_IDENTITY=$("$CANDIDATE_PATH" --version); then
+  mkdir -p "$BINARY_DIR" || die "failed to create $BINARY_DIR"
+  BINARY_STAGE=$(mktemp "$BINARY_DIR/.azath.XXXXXX") || die "failed to stage azath binary"
+  cp "$CANDIDATE_PATH" "$BINARY_STAGE" || die "failed to stage azath binary"
+  chmod 700 "$BINARY_STAGE" || die "failed to set staged azath binary mode"
+  if ! CANDIDATE_IDENTITY=$("$BINARY_STAGE" --version); then
     die "candidate azath --version failed"
   fi
 }
@@ -333,9 +334,6 @@ capture_service_state() {
 }
 
 replace_binary() {
-  mkdir -p "$BINARY_DIR" || die "failed to create $BINARY_DIR"
-  BINARY_STAGE=$(mktemp "$BINARY_DIR/.azath.XXXXXX") || die "failed to stage azath binary"
-  cp "$CANDIDATE_PATH" "$BINARY_STAGE" || die "failed to stage azath binary"
   chmod 755 "$BINARY_STAGE" || die "failed to set azath binary mode"
   mv "$BINARY_STAGE" "$BINARY_PATH" || die "failed to replace azath binary"
   BINARY_STAGE=""
@@ -367,6 +365,8 @@ main() {
   changed_binary=1
   if installed_identity && [ "$INSTALLED_IDENTITY" = "$CANDIDATE_IDENTITY" ]; then
     changed_binary=0
+    rm -f "$BINARY_STAGE" || die "failed to remove staged azath binary"
+    BINARY_STAGE=""
     printf 'Requested identity is already installed: %s\n' "$CANDIDATE_IDENTITY" >&2
   fi
 
