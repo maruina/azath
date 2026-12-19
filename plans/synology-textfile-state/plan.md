@@ -80,7 +80,8 @@ Material guidance: `Learning lookup` found no matching sections. `Writing the ti
 **Ledger notes:**
 - The Docker E2E denied pass observes one share (`homes`) because the denial flow intentionally uses a single-share config so no second waiting request can remain; the approved pass observes both `homes` and `media` as `1` with a nonzero timestamp. This satisfies the AC5 intent (share values `0` and timestamp `0`, then share values `1` and a nonzero timestamp) with the existing single-share denial design.
 - `go mod tidy` also removed stale `go.sum` hashes for older `golang.org/x/crypto`, `x/net`, and `x/sys` versions; no module version changed.
-- The mode-aware write is `fsutil.WriteMode`; platform umask tests use two tiny build-tagged files (`umask_unix.go`, `umask_other.go`) because `syscall.Umask` returns the old mask only on Unix.
+- The mode-aware write is `fsutil.WriteMode`; platform umask tests use two tiny build-tagged test files (`umask_unix_test.go`, `umask_other_test.go`) because `syscall.Umask` returns the old mask only on Unix.
+- The simplify pass moved the `setUmask` test helper into test files so production builds contain no test-only hook.
 
 ## Learning candidates
 
