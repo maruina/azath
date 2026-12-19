@@ -61,6 +61,8 @@ Confirmed code facts:
 
 **Execution writer:** opencode-go/deepseek-v4.1-flash
 
+**Simplify:** opencode-go/glm-5.3-flash — no code changes. Hoisted the shared staging paragraph in `docs/reference/installer.md` above the platform sections to remove a verbatim duplicate in the Debian and Synology DSM sections.
+
 ### Task 1: Stage and verify the candidate under `/usr/local/bin`
 Files: `deploy/scripts/install.sh`, `deploy/scripts/install_test.sh`.
 
