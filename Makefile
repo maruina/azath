@@ -2,7 +2,13 @@ VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 LDFLAGS  = -ldflags "-X main.version=$(VERSION) -X main.commit=$(COMMIT)"
 
-BIN_DIR          ?= $(CURDIR)/bin
+BIN_DIR ?= $(CURDIR)/bin
+
+# renovate: datasource=github-releases depName=golangci/golangci-lint
+GOLANGCI_LINT_VERSION := v2.16.0
+GOLANGCI_LINT         ?= $(BIN_DIR)/golangci-lint
+
+# renovate: datasource=github-releases depName=go-gremlins/gremlins
 GREMLINS_VERSION := v0.10.2
 GREMLINS         ?= $(BIN_DIR)/gremlins
 
@@ -10,7 +16,11 @@ MUTATION_TARGETS ?= ./internal/gate ./internal/server ./internal/crypto ./intern
 MUTATION_DIFF    ?= origin/main
 MUTATION_PKG     ?= ./internal/gate
 
-.PHONY: build test lint lint-install vet mutation-test mutation-test-pkg clean
+.PHONY: build test lint vet mutation-test mutation-test-pkg clean
+
+$(GOLANGCI_LINT): Makefile
+	mkdir -p $(dir $(GOLANGCI_LINT))
+	GOBIN=$(dir $(GOLANGCI_LINT)) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 $(GREMLINS): Makefile
 	mkdir -p $(dir $(GREMLINS))
@@ -23,13 +33,9 @@ build:
 test:
 	go test ./... -v -race -count=1
 
-lint: lint-install
+lint: $(GOLANGCI_LINT)
 	go vet ./...
-	golangci-lint run ./...
-
-lint-install:
-	@which golangci-lint > /dev/null 2>&1 || \
-		(echo "golangci-lint not found. Install with: brew install golangci-lint" && exit 1)
+	$(GOLANGCI_LINT) run ./...
 
 vet:
 	go vet ./...
