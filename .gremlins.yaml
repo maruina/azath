@@ -1,0 +1,8 @@
+unleash:
+  output-statuses: "lctkvr"
+  output-diff-statuses: "l"
+  timeout-min: "30s"
+  exclude-files:
+    - '^cmd/'
+    - '^tests/'
+    - '^internal/testutil/'
