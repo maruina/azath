@@ -41,8 +41,9 @@ vet:
 	go vet ./...
 
 # Gremlins exits 20 when changed Go files do not overlap MUTATION_TARGETS; treat that as a skip.
+# Clear global git config so user diff.external tools (e.g. difft) do not break gremlins --diff parsing.
 mutation-test: $(GREMLINS)
-	$(GREMLINS) unleash --diff $(MUTATION_DIFF) $(MUTATION_TARGETS) || { \
+	GIT_CONFIG_GLOBAL=/dev/null $(GREMLINS) unleash --diff $(MUTATION_DIFF) $(MUTATION_TARGETS) || { \
 		status=$$?; \
 		[ "$$status" -eq 20 ] || exit "$$status"; \
 		printf '%s\n' 'No changed Go files in the mutation targets. Skipping mutation testing.'; \
