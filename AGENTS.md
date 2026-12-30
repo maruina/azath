@@ -5,11 +5,14 @@ This file is the agent reference for working in the repo. Keep only `README.md` 
 
 ## Commands
 ```bash
-make build   # build bin/azath (version + commit injected via ldflags)
-make test    # go test ./... -v -race -count=1
-make lint    # go vet + golangci-lint
-make vet     # go vet only
-make clean   # remove bin/
+make build              # build bin/azath (version + commit injected via ldflags)
+make test               # go test ./... -v -race -count=1
+make lint               # go vet + golangci-lint
+make vet                # go vet only
+make mutation-test      # diff-scoped Gremlins mutation testing (internal/ packages)
+make mutation-test-pkg  # full Gremlins run on MUTATION_PKG (default ./internal/gate)
+make release-check      # read-only GoReleaser snapshot & archive validation in a temp copy
+make clean              # remove bin/
 ```
 
 ## MVP scope
@@ -23,7 +26,7 @@ make clean   # remove bin/
 - Synology unlocks all configured shares in one sequential invocation.
 
 ## Module
-`github.com/maruina/azath` — Go 1.26. Entry point: `cmd/azath/main.go`.
+`github.com/maruina/azath` — Go 1.27. Entry point: `cmd/azath/main.go`.
 Subcommands: `serve`, `synology`, `seal`, `config validate`, `config new-device`,
 `config enable-device`, `config disable-device`.
 
@@ -59,6 +62,7 @@ internal/
 - Use `httptest.NewRequestWithContext`.
 - Do not call `t.Fatalf` from goroutines; use `t.Errorf` plus return or collect errors in a channel.
 - Run `make test` before marking work complete; it does not run Docker E2E.
+- Use `pgregory.net/rapid` for stateful invariant property tests (such as `TestTelegramGateInvariants` in `internal/gate/property_test.go`) with deterministic clocks and in-memory transports. `make mutation-test` (`.gremlins.yaml`) is an advisory check for assertion strength on changed lines in `internal/`; pass `BIN_DIR=/tmp/azath-bin` (or `GREMLINS=<path>`) when running `make build` or `make mutation-test` in a read-only worktree.
 - For changes to the Telegram gate, client/server wiring, endpoints, or Synology boot helper, also run `docker build -f tests/docker/Dockerfile -t azath-docker-e2e .` and `docker run --rm --network none azath-docker-e2e`. CI runs the same suite in the `Docker E2E` job. Coverage and limits are in `docs/testing.md`.
 - Keep Docker tests isolated: disposable secrets, no real Telegram/1Password/NAS access, bounded waits, and process cleanup. Container success does not establish DSM or systemd compatibility.
 
@@ -112,7 +116,7 @@ internal/
 - `deploy/` contains deployment examples and installer scripts. `cmd/azath/synology_script_test.go` reads the shipped Synology helper to test the `--retry-for 12h` invocation and per-share failure handling; preserve that coverage when changing the script.
 - Installer candidate staging: verify `azath --version` from a root-only staging file in `/usr/local/bin` and never execute the candidate from the temporary directory. Remove the staging file on same-identity runs, failures, and signals.
 - Installer validation: run `docker run --rm -e AZATH_INSTALL_TEST_CONTAINER=1 -v "$PWD:/src:ro" -w /src debian:13-slim dash deploy/scripts/install_test.sh`, then the equivalent `busybox:1.37` command with `sh`; run `sh -n` and `shellcheck --shell=sh` for both installer scripts.
-- Release validation: run `goreleaser check` and `goreleaser release --snapshot --clean`; assert stable archives contain only `azath` and `deploy/systemd/azath.service` and that checksums name both archives.
+- Release validation: run `make release-check` (which exports `HEAD` to a disposable temporary directory, runs `goreleaser check` and `goreleaser release --snapshot --clean`, and asserts that both stable archives contain only `azath` and `deploy/systemd/azath.service` and that `checksums.txt` names both archives without modifying the selected worktree).
 - Releases are automatic: pushing to `main` runs semantic-release, and a merge containing `feat`, `fix`, `perf`, `revert`, or breaking commits publishes a tagged GoReleaser release. Never tag releases by hand. See `docs/releasing.md`.
 - Before public rollout, audit history with Gitleaks, verify public assets through unauthenticated latest and pinned URLs, smoke-test Debian 13 and DSM 7, and upgrade redundant Debian servers one at a time with `/readyz` between them.
 - `systemd-analyze verify` and `caddy validate` validate systemd/Caddy files when tools are available.

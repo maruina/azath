@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -77,6 +78,11 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 		return errors.New("at least one endpoint is required (from config or --endpoint)")
 	}
 
+	targets, err := resolveSealTargets(endpoints)
+	if err != nil {
+		return err
+	}
+
 	rootCAs, err := resolveCAPool(clientCfg)
 	if err != nil {
 		return err
@@ -92,29 +98,15 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	}
 	defer crypto.ZeroOnReturn(&plaintext)
 
-	// Build gRPC connection.
-	target, err := endpointTarget(endpoints[0])
-	if err != nil {
-		return err
-	}
-	dialOpts := buildDialOptions(insecureDev, rootCAs)
-	conn, err := grpc.NewClient(target, dialOpts...)
-	if err != nil {
-		return fmt.Errorf("creating gRPC client: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	// Call Seal RPC.
-	deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	client := kms.NewKMSServiceClient(conn)
-
-	resp, err := client.Seal(deadlineCtx, &kms.Request{
-		NodeUuid: clientCfg.Device.UUID,
-		Data:     plaintext,
+	// Call Seal RPC, failing over across configured endpoints.
+	resp, err := sealAcrossEndpoints(ctx, sealRPCRequest{
+		targets:    targets,
+		deviceUUID: clientCfg.Device.UUID,
+		plaintext:  plaintext,
+		dialOpts:   buildDialOptions(insecureDev, rootCAs),
 	})
 	if err != nil {
-		return fmt.Errorf("seal RPC failed: %w", err)
+		return err
 	}
 
 	// Base64-encode the sealed response.
@@ -134,18 +126,55 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	return nil
 }
 
+type sealRPCRequest struct {
+	targets    []string
+	deviceUUID string
+	plaintext  []byte
+	dialOpts   []grpc.DialOption
+}
+
+func resolveSealTargets(endpoints []string) ([]string, error) {
+	targets := make([]string, len(endpoints))
+	for i, ep := range endpoints {
+		target, err := config.EndpointTarget(ep)
+		if err != nil {
+			return nil, err
+		}
+		targets[i] = target
+	}
+	return targets, nil
+}
+
+func sealAcrossEndpoints(ctx context.Context, req sealRPCRequest) (*kms.Response, error) {
+	var lastErr error
+	for _, target := range req.targets {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("seal canceled: %w", ctxErr)
+		}
+		conn, dialErr := grpc.NewClient(target, req.dialOpts...)
+		if dialErr != nil {
+			lastErr = fmt.Errorf("creating gRPC client: %w", dialErr)
+			continue
+		}
+		deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		resp, rpcErr := kms.NewKMSServiceClient(conn).Seal(deadlineCtx, &kms.Request{
+			NodeUuid: req.deviceUUID,
+			Data:     req.plaintext,
+		})
+		cancel()
+		_ = conn.Close()
+		if rpcErr == nil {
+			return resp, nil
+		}
+		lastErr = fmt.Errorf("seal RPC failed: %w", rpcErr)
+	}
+	return nil, lastErr
+}
+
 // readPlaintext reads the secret from stdin or interactively via terminal.
 func readPlaintext(prompt bool) ([]byte, error) {
 	if !prompt {
-		reader := io.LimitReader(os.Stdin, maxPlaintextSize+1)
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, fmt.Errorf("reading stdin: %w", err)
-		}
-		if len(data) > maxPlaintextSize {
-			return nil, fmt.Errorf("stdin exceeds 1 MiB limit")
-		}
-		return data, nil
+		return readStdinPlaintext()
 	}
 
 	// Interactive prompt with echo disabled.
@@ -168,7 +197,7 @@ func readPlaintext(prompt bool) ([]byte, error) {
 	}
 	fmt.Fprintln(os.Stderr)
 
-	if !constantTimeEqual(first, second) {
+	if subtle.ConstantTimeCompare(first, second) != 1 {
 		crypto.Zero(first)
 		crypto.Zero(second)
 		return nil, errors.New("passwords do not match")
@@ -183,16 +212,16 @@ func readPlaintext(prompt bool) ([]byte, error) {
 	return first, nil
 }
 
-// constantTimeEqual compares two byte slices in constant time.
-func constantTimeEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
+func readStdinPlaintext() ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxPlaintextSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading stdin: %w", err)
 	}
-	var result byte
-	for i := range a {
-		result |= a[i] ^ b[i]
+	if len(data) > maxPlaintextSize {
+		crypto.Zero(data)
+		return nil, fmt.Errorf("stdin exceeds 1 MiB limit")
 	}
-	return result == 0
+	return data, nil
 }
 
 // buildDialOptions returns gRPC dial options based on security mode.

@@ -323,6 +323,27 @@ func TestLateApprovalAfterClientCancellationCachesApproval(t *testing.T) {
 	}
 }
 
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(start time.Time) *fakeClock {
+	return &fakeClock{now: start}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
 func TestBlockingTimeoutAndRateLimit(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []string{"timeout", "deny", "api"} {
@@ -332,10 +353,12 @@ func TestBlockingTimeoutAndRateLimit(t *testing.T) {
 			if outcome == "api" {
 				f.sendError = 500
 			}
-			g := newTestGate(t, f, 100*time.Millisecond, 0, nil)
-			g.mu.Lock()
-			g.promptInterval = time.Hour
-			g.mu.Unlock()
+			clk := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			g, err := NewTelegramGate("test", []byte(testBotToken), testChatID, testUserID, 100*time.Millisecond, 0, nil, WithAPIBase(f.server.URL), WithPromptRateLimit(time.Hour), withClock(clk.Now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = g.Close() })
 			result := startCheck(t, g, t.Context())
 			if outcome == "deny" {
 				g.processCallback(callback(t, g, f, false))
@@ -350,9 +373,7 @@ func TestBlockingTimeoutAndRateLimit(t *testing.T) {
 			if sends != 1 {
 				t.Fatalf("sends = %d", sends)
 			}
-			g.mu.Lock()
-			g.lastPrompt[testUUID] = time.Now().Add(-2 * time.Hour)
-			g.mu.Unlock()
+			clk.Advance(2 * time.Hour)
 			next := startCheck(t, g, t.Context())
 			awaitDecision(t, next, Denied)
 			f.mu.Lock()
@@ -447,4 +468,35 @@ func TestZeroGateDenied(t *testing.T) {
 		t.Fatal("zero gate approved")
 	}
 	_ = g.Close()
+}
+
+func TestCanceledCheckDoesNotClearPromptRateLimit(t *testing.T) {
+	t.Parallel()
+	f := newFakeTelegram(t)
+	g := newTestGate(t, f, time.Minute, 0, nil)
+	g.mu.Lock()
+	g.promptInterval = time.Hour
+	g.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.Check(ctx, Device{Name: testDeviceName, UUID: testUUID})
+		done <- err
+	}()
+	waitForApprovalMessage(t, f)
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("canceled Check returned nil error")
+	}
+
+	if d, err := checkDevice(t, g); d != Denied || err != nil {
+		t.Fatalf("subsequent Check = (%v, %v), want (Denied, nil)", d, err)
+	}
+	f.mu.Lock()
+	sends := f.sends
+	f.mu.Unlock()
+	if sends != 1 {
+		t.Fatalf("sends = %d, want 1 (rate limit bypassed after cancel)", sends)
+	}
 }

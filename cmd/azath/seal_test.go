@@ -141,31 +141,6 @@ func TestSealCmd_Success_h2c(t *testing.T) {
 	// This validates config loading works correctly.
 }
 
-func TestConstantTimeEqual(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		a    []byte
-		b    []byte
-		want bool
-	}{
-		{"equal", []byte("abc"), []byte("abc"), true},
-		{"different length", []byte("ab"), []byte("abc"), false},
-		{"different content", []byte("abc"), []byte("abd"), false},
-		{"both empty", []byte{}, []byte{}, true},
-		{"one empty", []byte{}, []byte("a"), false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := constantTimeEqual(tt.a, tt.b)
-			if got != tt.want {
-				t.Errorf("constantTimeEqual(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestReadPlaintext_EmptyStdin(t *testing.T) {
 	// Cannot use t.Parallel — manipulates os.Stdin.
 	oldStdin := os.Stdin

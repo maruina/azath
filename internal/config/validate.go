@@ -147,6 +147,14 @@ func validateNotifications(cfg *Config, vc *ValidatedConfig, errs *[]error) {
 	}
 }
 
+const (
+	defaultTelegramRateLimit        = 5 * time.Minute
+	defaultTelegramApprovalTTL      = 10 * time.Minute
+	defaultTelegramApprovalCacheTTL = 2 * time.Minute
+	decimalBase                     = 10
+	int64BitSize                    = 64
+)
+
 func validateGate(cfg *Config, vc *ValidatedConfig, errs *[]error) {
 	g := cfg.Gate
 	if g == nil {
@@ -158,68 +166,88 @@ func validateGate(cfg *Config, vc *ValidatedConfig, errs *[]error) {
 	}
 	switch g.Type {
 	case GateTypeTelegram:
-		if g.Telegram == nil {
-			*errs = append(*errs, errors.New(`gate.telegram config is required when gate.type is "telegram"`))
-			return
-		}
-
-		botTokenRef := g.Telegram.BotTokenRef
-		if botTokenRef == "" && cfg.Notifications.Telegram != nil {
-			botTokenRef = cfg.Notifications.Telegram.BotTokenRef
-		}
-		if botTokenRef == "" {
-			*errs = append(*errs, errors.New(`gate.telegram.bot_token_ref is required`))
-		} else {
-			validateOpRef("gate.telegram.bot_token_ref", botTokenRef, errs)
-			vc.TelegramBotTokenRef = botTokenRef
-		}
-
-		chatID := g.Telegram.ChatID
-		if chatID == "" && cfg.Notifications.Telegram != nil {
-			chatID = cfg.Notifications.Telegram.ChatID
-		}
-		if chatID == "" {
-			*errs = append(*errs, errors.New(`gate.telegram.chat_id is required`))
-		} else {
-			vc.TelegramChatID = chatID
-		}
-
-		rateLimit := g.Telegram.RateLimit
-		rateField := "gate.telegram.rate_limit"
-		if rateLimit == "" && cfg.Notifications.Telegram != nil {
-			rateLimit = cfg.Notifications.Telegram.RateLimit
-			rateField = "notifications.telegram.rate_limit"
-		}
-		validateDuration(rateField, rateLimit, &vc.TelegramRateLimit, errs)
-
-		approvalTTL := g.Telegram.ApprovalTTL
-		ttlField := "gate.telegram.approval_ttl"
-		if approvalTTL == "" && cfg.Notifications.Telegram != nil {
-			approvalTTL = cfg.Notifications.Telegram.ApprovalTTL
-			ttlField = "notifications.telegram.approval_ttl"
-		}
-		validateDuration(ttlField, approvalTTL, &vc.TelegramApprovalTTL, errs)
-
-		if g.Telegram.AuthorizedUserID == "" {
-			*errs = append(*errs, errors.New(`gate.telegram.authorized_user_id is required when gate.type is "telegram"`))
-		} else {
-			id, parseErr := strconv.ParseInt(g.Telegram.AuthorizedUserID, 10, 64)
-			if parseErr != nil || id <= 0 {
-				*errs = append(*errs, errors.New("gate.telegram.authorized_user_id must be a positive integer"))
-			} else {
-				vc.TelegramAuthorizedUserID = id
-			}
-		}
-		// Parse approval_cache_ttl; default to 2m if not set.
-		cacheTTL := g.Telegram.ApprovalCacheTTL
-		if cacheTTL == "" {
-			vc.TelegramApprovalCacheTTL = 2 * time.Minute
-		} else {
-			validateDuration("gate.telegram.approval_cache_ttl", cacheTTL, &vc.TelegramApprovalCacheTTL, errs)
-		}
-		vc.TelegramAnnounceStartup = g.Telegram.AnnounceStartup
+		validateTelegramGate(cfg, vc, errs)
 	default:
 		*errs = append(*errs, fmt.Errorf("gate.type must be: telegram; got %q", g.Type))
+	}
+}
+
+func validateTelegramGate(cfg *Config, vc *ValidatedConfig, errs *[]error) {
+	tg := cfg.Gate.Telegram
+	if tg == nil {
+		*errs = append(*errs, errors.New(`gate.telegram config is required when gate.type is "telegram"`))
+		return
+	}
+	notif := cfg.Notifications.Telegram
+	validateTelegramGateCredentials(tg, notif, vc, errs)
+	validateTelegramGateDurations(tg, notif, vc, errs)
+	validateTelegramAuthorizedUser(tg, vc, errs)
+	vc.TelegramAnnounceStartup = tg.AnnounceStartup
+}
+
+func validateTelegramGateCredentials(tg *TelegramGateConfig, notif *TelegramConfig, vc *ValidatedConfig, errs *[]error) {
+	botTokenRef := tg.BotTokenRef
+	if botTokenRef == "" && notif != nil {
+		botTokenRef = notif.BotTokenRef
+	}
+	if botTokenRef == "" {
+		*errs = append(*errs, errors.New(`gate.telegram.bot_token_ref is required`))
+	} else {
+		validateOpRef("gate.telegram.bot_token_ref", botTokenRef, errs)
+		vc.TelegramBotTokenRef = botTokenRef
+	}
+
+	chatID := tg.ChatID
+	if chatID == "" && notif != nil {
+		chatID = notif.ChatID
+	}
+	if chatID == "" {
+		*errs = append(*errs, errors.New(`gate.telegram.chat_id is required`))
+	} else if _, parseErr := strconv.ParseInt(chatID, decimalBase, int64BitSize); parseErr != nil {
+		*errs = append(*errs, errors.New("gate.telegram.chat_id must be a numeric Telegram chat ID"))
+	} else {
+		vc.TelegramChatID = chatID
+	}
+}
+
+func validateTelegramAuthorizedUser(tg *TelegramGateConfig, vc *ValidatedConfig, errs *[]error) {
+	if tg.AuthorizedUserID == "" {
+		*errs = append(*errs, errors.New(`gate.telegram.authorized_user_id is required when gate.type is "telegram"`))
+		return
+	}
+	id, parseErr := strconv.ParseInt(tg.AuthorizedUserID, decimalBase, int64BitSize)
+	if parseErr != nil || id <= 0 {
+		*errs = append(*errs, errors.New("gate.telegram.authorized_user_id must be a positive integer"))
+		return
+	}
+	vc.TelegramAuthorizedUserID = id
+}
+
+func validateTelegramGateDurations(tg *TelegramGateConfig, notif *TelegramConfig, vc *ValidatedConfig, errs *[]error) {
+	rateLimit, rateField := tg.RateLimit, "gate.telegram.rate_limit"
+	if rateLimit == "" && notif != nil {
+		rateLimit, rateField = notif.RateLimit, "notifications.telegram.rate_limit"
+	}
+	if rateLimit == "" {
+		vc.TelegramRateLimit = defaultTelegramRateLimit
+	} else {
+		validateDuration(rateField, rateLimit, &vc.TelegramRateLimit, errs)
+	}
+
+	approvalTTL, ttlField := tg.ApprovalTTL, "gate.telegram.approval_ttl"
+	if approvalTTL == "" && notif != nil {
+		approvalTTL, ttlField = notif.ApprovalTTL, "notifications.telegram.approval_ttl"
+	}
+	if approvalTTL == "" {
+		vc.TelegramApprovalTTL = defaultTelegramApprovalTTL
+	} else {
+		validateDuration(ttlField, approvalTTL, &vc.TelegramApprovalTTL, errs)
+	}
+
+	if tg.ApprovalCacheTTL == "" {
+		vc.TelegramApprovalCacheTTL = defaultTelegramApprovalCacheTTL
+	} else {
+		validateDuration("gate.telegram.approval_cache_ttl", tg.ApprovalCacheTTL, &vc.TelegramApprovalCacheTTL, errs)
 	}
 }
 

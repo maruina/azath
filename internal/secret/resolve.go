@@ -48,12 +48,14 @@ func (OPResolver) Resolve(ctx context.Context, ref string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("resolving secret: op read failed: %w", err)
 	}
-	if len(out) == 0 {
-		return nil, errors.New("resolving secret: op read returned empty output")
-	}
 	// op read appends a trailing newline; strip it so callers get raw bytes.
 	// Clone into a caller-owned copy, then zero the subprocess buffer.
-	result := bytes.Clone(bytes.TrimRight(out, "\n"))
+	trimmed := bytes.TrimRight(out, "\n")
+	if len(trimmed) == 0 {
+		crypto.Zero(out)
+		return nil, errors.New("resolving secret: op read returned empty output")
+	}
+	result := bytes.Clone(trimmed)
 	crypto.Zero(out)
 	return result, nil
 }

@@ -36,12 +36,10 @@ func TestConfigRenamePreservesExistingBlob(t *testing.T) {
 	defer crypto.Zero(plaintext)
 	first := server.New(mgr, m, server.WithDevices(map[string]server.DeviceInfo{id: {Name: "old-name", UUID: id}}))
 	sealed, err := first.Seal(t.Context(), &kms.Request{NodeUuid: id, Data: plaintext})
-	first.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
 	renamed := server.New(mgr, m, server.WithGate(&nameCheckingGate{t: t, name: "new-name", uuid: id}), server.WithDevices(map[string]server.DeviceInfo{id: {Name: "new-name", UUID: id}}))
-	defer renamed.Close()
 	response, err := renamed.Unseal(t.Context(), &kms.Request{NodeUuid: id, Data: sealed.Data})
 	if err != nil {
 		t.Fatal(err)

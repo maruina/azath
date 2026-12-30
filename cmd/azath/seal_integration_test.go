@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -196,5 +197,42 @@ endpoints:
 	err := runSeal(t.Context(), cfgPath, nil, "", false, false)
 	if err == nil {
 		t.Fatal("expected error for invalid UUID, got nil")
+	}
+}
+
+// TestSealCmd_EndpointFailover verifies runSeal fails over to a healthy endpoint.
+func TestSealCmd_EndpointFailover(t *testing.T) {
+	// Cannot use t.Parallel — manipulates os.Stdin.
+
+	// Reserve and immediately close a local port so the first endpoint refuses connections.
+	deadLis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening: %v", err)
+	}
+	deadAddr := deadLis.Addr().String()
+	_ = deadLis.Close()
+
+	liveAddr, cleanup := startFakeGRPC(t)
+	defer cleanup()
+
+	deviceUUID := "550e8400-e29b-41d4-a716-446655440000"
+	cfgPath := writeClientConfig(t, deviceUUID, deadAddr)
+	outPath := filepath.Join(t.TempDir(), "sealed.b64")
+
+	oldStdin := os.Stdin
+	r, w, _ := os.Pipe()
+	os.Stdin = r
+	defer func() { os.Stdin = oldStdin }()
+	go func() {
+		_, _ = w.Write([]byte("failover-secret"))
+		_ = w.Close()
+	}()
+
+	if err = runSeal(t.Context(), cfgPath, []string{deadAddr, liveAddr}, outPath, false, true); err != nil {
+		t.Fatalf("runSeal failover failed: %v", err)
+	}
+	data, err := os.ReadFile(outPath) // #nosec G304 — path is from test temp dir
+	if err != nil || len(data) == 0 {
+		t.Fatalf("reading output file: %v (len=%d)", err, len(data))
 	}
 }

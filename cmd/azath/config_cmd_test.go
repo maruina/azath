@@ -156,6 +156,9 @@ endpoints:
 	if err == nil {
 		t.Fatal("expected error for invalid client config, got nil")
 	}
+	if !strings.Contains(err.Error(), "device UUID must be canonical") {
+		t.Errorf("err.Error() = %q, want substring %q", err.Error(), "device UUID must be canonical")
+	}
 }
 
 func TestConfigValidate_ClientTLS(t *testing.T) {

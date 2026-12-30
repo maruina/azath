@@ -105,7 +105,6 @@ func newTestServerAndClient(t *testing.T, km *keymanager.Manager, m *observabili
 	t.Cleanup(func() {
 		gs.Stop()
 		_ = lis.Close()
-		srv.Close()
 	})
 
 	dialer := func(ctx context.Context, _ string) (net.Conn, error) {
@@ -668,6 +667,83 @@ func TestUnseal_GateError_IncrementsGateAPIErrors(t *testing.T) {
 	}
 	if !found {
 		t.Error("azath_gate_api_errors_total{gate=telegram} not found")
+	}
+}
+
+func metricCounterValue(t *testing.T, m *observability.Metrics, metricName string, wantLabels map[string]string) float64 {
+	t.Helper()
+	mfs, err := m.Registry.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != metricName {
+			continue
+		}
+		for _, metric := range mf.GetMetric() {
+			matched := 0
+			for _, lp := range metric.GetLabel() {
+				if want, ok := wantLabels[lp.GetName()]; ok && lp.GetValue() == want {
+					matched++
+				}
+			}
+			if matched == len(wantLabels) {
+				return metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestUnseal_GateMetrics_ContextCancelAndApprovals(t *testing.T) {
+	t.Parallel()
+
+	nodeUUID := uuid.New().String()
+	devices := map[string]server.DeviceInfo{nodeUUID: {Name: "test-device", UUID: nodeUUID}}
+	m := newTestMetrics(t)
+	mgr := newLoadedManager(t, testKey(), m)
+	sealer, err := mgr.Sealer()
+	if err != nil {
+		t.Fatalf("Sealer: %v", err)
+	}
+	sealed, err := sealer.Seal(bytes.Repeat([]byte{0xAB}, 32), []byte(nodeUUID))
+	sealer.Destroy()
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	// Caller cancellation must not count as a Telegram API error.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	srv := server.New(mgr, m, server.WithDevices(devices), server.WithGate(&stubGate{result: gate.Denied, err: context.Canceled}))
+	if _, err := srv.Unseal(canceledCtx, &kms.Request{NodeUuid: nodeUUID, Data: sealed}); err != nil {
+		t.Fatalf("Unseal cancel: %v", err)
+	}
+	if got := metricCounterValue(t, m, "azath_gate_api_errors_total", map[string]string{"gate": "telegram"}); got != 0 {
+		t.Errorf("azath_gate_api_errors_total on caller cancel = %v, want 0", got)
+	}
+	if got := metricCounterValue(t, m, "azath_gate_approvals_total", map[string]string{"gate": "telegram", "result": "denied"}); got != 1 {
+		t.Errorf("azath_gate_approvals_total{result=denied} = %v, want 1", got)
+	}
+
+	// Approved and error outcomes increment azath_gate_approvals_total.
+	approvedSrv := server.New(mgr, m, server.WithDevices(devices), server.WithGate(&stubGate{result: gate.Approved}))
+	if _, err := approvedSrv.Unseal(t.Context(), &kms.Request{NodeUuid: nodeUUID, Data: sealed}); err != nil {
+		t.Fatalf("Unseal approved: %v", err)
+	}
+	if got := metricCounterValue(t, m, "azath_gate_approvals_total", map[string]string{"gate": "telegram", "result": "approved"}); got != 1 {
+		t.Errorf("azath_gate_approvals_total{result=approved} = %v, want 1", got)
+	}
+
+	errSrv := server.New(mgr, m, server.WithDevices(devices), server.WithGate(&stubGate{result: gate.Denied, err: errors.New("telegram 500")}))
+	if _, err := errSrv.Unseal(t.Context(), &kms.Request{NodeUuid: nodeUUID, Data: sealed}); err != nil {
+		t.Fatalf("Unseal error: %v", err)
+	}
+	if got := metricCounterValue(t, m, "azath_gate_approvals_total", map[string]string{"gate": "telegram", "result": "error"}); got != 1 {
+		t.Errorf("azath_gate_approvals_total{result=error} = %v, want 1", got)
+	}
+	if got := metricCounterValue(t, m, "azath_gate_api_errors_total", map[string]string{"gate": "telegram"}); got != 1 {
+		t.Errorf("azath_gate_api_errors_total = %v, want 1", got)
 	}
 }
 

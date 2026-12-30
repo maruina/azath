@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/maruina/azath/internal/config"
+)
 
 func TestEndpointTarget(t *testing.T) {
 	t.Parallel()
@@ -19,7 +23,7 @@ func TestEndpointTarget(t *testing.T) {
 	} {
 		t.Run(tt.input, func(t *testing.T) {
 			t.Parallel()
-			got, err := endpointTarget(tt.input)
+			got, err := config.EndpointTarget(tt.input)
 			if tt.want == "" {
 				if err == nil {
 					t.Fatal("invalid endpoint accepted")

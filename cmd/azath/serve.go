@@ -165,6 +165,7 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 			logger,
 			gateOptions...,
 		)
+		crypto.Zero(botToken)
 		if err != nil {
 			return fmt.Errorf("creating telegram gate: %w", err)
 		}
@@ -181,7 +182,6 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 		server.WithDevices(devices),
 		server.WithLogger(logger),
 	)
-	defer kmsSrv.Close()
 
 	// Plaintext gRPC on loopback — Caddy terminates TLS externally.
 	grpcSrv, healthSrv := server.NewGRPCServer(kmsSrv, logger)
@@ -200,11 +200,11 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 	}
 	httpSrv := observability.NewHTTPServer(cfg.Server.MetricsListen, hc, metrics.Registry)
 
-	// Open the listener before starting goroutines so a bind error is returned
-	// immediately rather than discovered asynchronously.
-	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Server.Listen)
+	// Open both listeners before starting goroutines so a bind error on either
+	// port is returned immediately rather than discovered asynchronously.
+	lis, httpLis, err := openListeners(ctx, cfg.Server)
 	if err != nil {
-		return fmt.Errorf("listening on %s: %w", cfg.Server.Listen, err)
+		return err
 	}
 
 	// srvErr receives the first unexpected error from either server goroutine,
@@ -212,7 +212,7 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 	// the process in a zombie state.
 	srvErr := make(chan error, 2)
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(httpLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			srvErr <- fmt.Errorf("metrics/health server: %w", err)
 		}
 	}()
@@ -271,6 +271,21 @@ func runServe(ctx context.Context, configPath string, dev bool, telegramAPIBase 
 
 	logger.Info("goodbye")
 	return serveErr
+}
+
+// openListeners binds the gRPC and metrics TCP listeners synchronously.
+func openListeners(ctx context.Context, srvCfg config.ServerConfig) (net.Listener, net.Listener, error) {
+	var lc net.ListenConfig
+	lis, err := lc.Listen(ctx, "tcp", srvCfg.Listen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listening on %s: %w", srvCfg.Listen, err)
+	}
+	httpLis, err := lc.Listen(ctx, "tcp", srvCfg.MetricsListen)
+	if err != nil {
+		_ = lis.Close()
+		return nil, nil, fmt.Errorf("metrics/health server: listening on %s: %w", srvCfg.MetricsListen, err)
+	}
+	return lis, httpLis, nil
 }
 
 // isGRPCStopError reports whether err is the benign closed-listener error

@@ -33,7 +33,10 @@ func TestSendLogicalAPIFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = g.Close() }()
-			awaitDecision(t, startCheck(t, g, t.Context()), Denied)
+			d, checkErr := g.Check(t.Context(), Device{Name: testDeviceName, UUID: testUUID})
+			if d != Denied || checkErr == nil {
+				t.Fatalf("Check on logical API failure = (%v, %v), want (Denied, non-nil error)", d, checkErr)
+			}
 			if d, _ := checkDevice(t, g); d != Denied {
 				t.Fatal("API failure bypassed rate limit")
 			}
