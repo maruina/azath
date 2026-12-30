@@ -55,26 +55,23 @@ mutation-test-pkg: $(GREMLINS)
 # Validate GoReleaser snapshot archives in a disposable temp copy so the
 # selected worktree is never modified by dist/ or before.hooks (go mod tidy).
 release-check:
-	@tmp=$$(mktemp -d); \
+	@set -eu; \
+	tmp=$$(mktemp -d); \
 	origin_url=$$(git remote get-url origin 2>/dev/null || printf '%s' 'https://github.com/maruina/azath.git'); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	git archive HEAD | tar -x -C "$$tmp"; \
 	( \
-		cd "$$tmp" && \
-		git init -q && \
-		git remote add origin "$$origin_url" && \
-		git config user.email "release-check@local" && \
-		git config user.name "release-check" && \
-		git add -A && \
-		git commit -q -m "snapshot" && \
-		goreleaser check && \
-		goreleaser release --snapshot --clean && \
-		expected=$$(printf '%s\n' azath deploy/systemd/azath.service) && \
-		for archive in dist/azath_linux_amd64.tar.gz dist/azath_linux_arm64.tar.gz; do \
-			test -f "$$archive" && \
-			test "$$(tar -tzf "$$archive" | sort)" = "$$expected"; \
-		done && \
-		test "$$(awk '{print $$2}' dist/checksums.txt | sort)" = "$$(printf '%s\n' azath_linux_amd64.tar.gz azath_linux_arm64.tar.gz)" \
+		set -eu; \
+		cd "$$tmp"; \
+		git init -q; \
+		git remote add origin "$$origin_url"; \
+		git config user.email "release-check@local"; \
+		git config user.name "release-check"; \
+		git add -A; \
+		git commit -q -m "snapshot"; \
+		goreleaser check; \
+		goreleaser release --snapshot --clean; \
+		sh deploy/scripts/verify_release_assets.sh dist \
 	)
 
 clean:
