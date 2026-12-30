@@ -19,7 +19,6 @@ LimitMEMLOCK=infinity
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/etc/azath
 
 [Install]
 WantedBy=multi-user.target

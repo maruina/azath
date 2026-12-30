@@ -84,9 +84,6 @@ func New(km *keymanager.Manager, m *observability.Metrics, opts ...Option) *KMSS
 	return s
 }
 
-// Close shuts down the KMS server after draining RPCs.
-func (s *KMSServer) Close() {}
-
 // Seal encrypts the data in req.Data using the master key, with the node UUID
 // as additional authenticated data. The device UUID must be configured and enabled.
 func (s *KMSServer) Seal(ctx context.Context, req *kms.Request) (*kms.Response, error) {
@@ -188,15 +185,22 @@ func (s *KMSServer) Unseal(ctx context.Context, req *kms.Request) (*kms.Response
 	}
 	result, gateErr := s.gate.Check(ctx, gate.Device{Name: dev.Name, UUID: nodeUUIDStr})
 	if gateErr != nil {
+		if ctx.Err() != nil && (errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded)) {
+			s.metrics.GateApprovals.WithLabelValues("telegram", "denied").Inc()
+			return fail("gate_denied")
+		}
 		// Gate infrastructure failure — log the real error so operators can
 		// distinguish a policy denial from an API outage. Fail closed.
 		s.logger.ErrorContext(ctx, "gate check error", "node_uuid", nodeUUIDStr[:8], "error", gateErr)
 		s.metrics.GateAPIErrors.WithLabelValues("telegram").Inc()
+		s.metrics.GateApprovals.WithLabelValues("telegram", "error").Inc()
 		return fail("gate_denied")
 	}
 	if result != gate.Approved {
+		s.metrics.GateApprovals.WithLabelValues("telegram", "denied").Inc()
 		return fail("gate_denied")
 	}
+	s.metrics.GateApprovals.WithLabelValues("telegram", "approved").Inc()
 
 	plaintext, err := sealer.Unseal(req.GetData(), []byte(nodeUUIDStr))
 	if err != nil {

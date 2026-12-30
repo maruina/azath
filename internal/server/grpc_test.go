@@ -68,7 +68,6 @@ func newTestServerWithGRPC(
 	t.Cleanup(func() {
 		gs.Stop()
 		_ = lis.Close()
-		srv.Close()
 	})
 
 	dialer := func(ctx context.Context, _ string) (net.Conn, error) {
@@ -123,7 +122,6 @@ func TestNewGRPCServer_HealthCheck_Serving(t *testing.T) {
 	t.Cleanup(func() {
 		gs.Stop()
 		_ = lis.Close()
-		srv.Close()
 	})
 
 	hc := newHealthClient(t, lis)

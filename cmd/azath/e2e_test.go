@@ -56,7 +56,6 @@ func startE2EServer(t *testing.T, g gate.Gate, deviceUUID string) string {
 	}()
 	t.Cleanup(func() {
 		grpcSrv.Stop()
-		kmsSrv.Close()
 	})
 	return lis.Addr().String()
 }
