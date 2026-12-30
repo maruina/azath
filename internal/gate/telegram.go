@@ -175,6 +175,41 @@ type TelegramGate struct {
 	apiBase string
 }
 
+const (
+	telegramDecimalBase = 10
+	telegramInt64Bits   = 64
+)
+
+func validateTelegramGateConfig(cfg *telegramGateConfig) error {
+	if cfg.serverName == "" {
+		return errors.New("server name is required")
+	}
+	if len(cfg.botToken) == 0 {
+		return errors.New("bot token is required")
+	}
+	if cfg.chatID == "" {
+		return errors.New("chat ID is required")
+	}
+	// Parse the chat ID once here so callback validation can fail closed
+	// instead of skipping the chat check on a parse error.
+	chatIDInt, err := strconv.ParseInt(cfg.chatID, telegramDecimalBase, telegramInt64Bits)
+	if err != nil {
+		return fmt.Errorf("chat ID must be a numeric Telegram chat ID: %w", err)
+	}
+	cfg.chatIDInt = chatIDInt
+	if cfg.authorizedUserID <= 0 {
+		return errors.New("authorized user ID must be positive")
+	}
+	if cfg.approvalTTL <= 0 {
+		return errors.New("approval TTL must be positive")
+	}
+	// approvalCacheTTL of 0 disables caching (valid per spec).
+	if cfg.approvalCacheTTL < 0 {
+		return errors.New("approval cache TTL must not be negative")
+	}
+	return nil
+}
+
 // NewTelegramGate creates a new TelegramGate.
 // The bot token is copied; caller may zero their copy immediately.
 func NewTelegramGate(
@@ -187,30 +222,16 @@ func NewTelegramGate(
 	logger *slog.Logger,
 	opts ...Option,
 ) (*TelegramGate, error) {
-	if serverName == "" {
-		return nil, errors.New("server name is required")
+	cfg := telegramGateConfig{
+		serverName:       serverName,
+		botToken:         botToken,
+		chatID:           chatID,
+		authorizedUserID: authorizedUserID,
+		approvalTTL:      approvalTTL,
+		approvalCacheTTL: approvalCacheTTL,
 	}
-	if len(botToken) == 0 {
-		return nil, errors.New("bot token is required")
-	}
-	if chatID == "" {
-		return nil, errors.New("chat ID is required")
-	}
-	// Parse the chat ID once here so callback validation can fail closed
-	// instead of skipping the chat check on a parse error.
-	chatIDInt, err := strconv.ParseInt(chatID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("chat ID must be a numeric Telegram chat ID: %w", err)
-	}
-	if authorizedUserID <= 0 {
-		return nil, errors.New("authorized user ID must be positive")
-	}
-	if approvalTTL <= 0 {
-		return nil, errors.New("approval TTL must be positive")
-	}
-	// approvalCacheTTL of 0 disables caching (valid per spec).
-	if approvalCacheTTL < 0 {
-		return nil, errors.New("approval cache TTL must not be negative")
+	if err := validateTelegramGateConfig(&cfg); err != nil {
+		return nil, err
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -224,19 +245,12 @@ func NewTelegramGate(
 
 	tokenCopy := make([]byte, len(botToken))
 	copy(tokenCopy, botToken)
+	cfg.botToken = tokenCopy
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	g := &TelegramGate{
-		cfg: telegramGateConfig{
-			serverName:       serverName,
-			botToken:         tokenCopy,
-			chatID:           chatID,
-			chatIDInt:        chatIDInt,
-			authorizedUserID: authorizedUserID,
-			approvalTTL:      approvalTTL,
-			approvalCacheTTL: approvalCacheTTL,
-		},
+		cfg:             cfg,
 		pendingRequests: make(map[string]*pendingRequest),
 		lastPrompt:      make(map[string]time.Time),
 		promptInterval:  5 * time.Minute,
@@ -529,14 +543,11 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 	defer g.wg.Done()
 
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-
-		callbacks, err := g.transport.GetUpdates(ctx)
-		if err != nil {
+		delay := 1 * time.Second
+		if err := g.pollOnce(ctx); err != nil {
 			// Shutdown cancels the in-flight long poll; that is not a poll failure.
 			if ctx.Err() == nil {
 				g.recordPollFailure()
@@ -544,25 +555,26 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 			// On error, wait before retrying to avoid tight loops. Log so that
 			// an unreachable Telegram API is observable; Check still fails closed.
 			g.logger.ErrorContext(ctx, "gate: getUpdates failed", "error", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(5 * time.Second):
-			}
-			continue
+			delay = 5 * time.Second
 		}
-		for _, cb := range callbacks {
-			g.handleCallbackQuery(cb)
-		}
-		g.recordPollSuccess(g.now())
-
-		// Small delay between polls to avoid hammering the API.
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(1 * time.Second):
+		case <-time.After(delay):
 		}
 	}
+}
+
+func (g *TelegramGate) pollOnce(ctx context.Context) error {
+	callbacks, err := g.transport.GetUpdates(ctx)
+	if err != nil {
+		return err
+	}
+	for _, cb := range callbacks {
+		g.handleCallbackQuery(cb)
+	}
+	g.recordPollSuccess(g.now())
+	return nil
 }
 
 // recordPollSuccess stores the last successful poll time and notifies the
@@ -814,31 +826,38 @@ func (g *TelegramGate) prepareCallbackFeedbackLocked(feedback callbackFeedback) 
 	sendCtx := g.sendCtx
 	g.wg.Add(1)
 	return func() {
-		go func() {
-			defer g.wg.Done()
-			defer func() { <-g.sends }()
-			if hasAnswer {
-				ctx, cancel := context.WithTimeout(sendCtx, callbackFeedbackTimeout)
-				err := g.transport.AnswerCallbackQuery(ctx, feedback.queryID, feedback.answer)
-				cancel()
-				if err != nil {
-					g.logger.Warn("gate: callback answer failed", "error", err)
-				}
-			}
-			if hasEdit {
-				if text := buildEditedPromptText(feedback); text != "" {
-					ctx, cancel := context.WithTimeout(sendCtx, callbackFeedbackTimeout)
-					err := g.transport.EditMessageText(ctx, feedback.messageID, text)
-					cancel()
-					if err != nil {
-						g.logger.Warn("gate: callback edit failed", "error", err)
-					}
-				} else {
-					g.logger.Warn("gate: callback edit skipped: Telegram text limit exceeded")
-				}
-			}
-		}()
+		go g.runCallbackFeedback(sendCtx, feedback)
 	}, true
+}
+
+func (g *TelegramGate) runCallbackFeedback(sendCtx context.Context, feedback callbackFeedback) {
+	defer g.wg.Done()
+	defer func() { <-g.sends }()
+	if feedback.queryID != "" && feedback.answer != "" {
+		ctx, cancel := context.WithTimeout(sendCtx, callbackFeedbackTimeout)
+		err := g.transport.AnswerCallbackQuery(ctx, feedback.queryID, feedback.answer)
+		cancel()
+		if err != nil {
+			g.logger.Warn("gate: callback answer failed", "error", err)
+		}
+	}
+	if feedback.messageID != 0 && feedback.messageText != "" && feedback.outcome != "" {
+		g.sendCallbackEdit(sendCtx, feedback)
+	}
+}
+
+func (g *TelegramGate) sendCallbackEdit(sendCtx context.Context, feedback callbackFeedback) {
+	text := buildEditedPromptText(feedback)
+	if text == "" {
+		g.logger.Warn("gate: callback edit skipped: Telegram text limit exceeded")
+		return
+	}
+	ctx, cancel := context.WithTimeout(sendCtx, callbackFeedbackTimeout)
+	err := g.transport.EditMessageText(ctx, feedback.messageID, text)
+	cancel()
+	if err != nil {
+		g.logger.Warn("gate: callback edit failed", "error", err)
+	}
 }
 
 func (g *TelegramGate) callbackExpired(data callbackData, now time.Time) bool {

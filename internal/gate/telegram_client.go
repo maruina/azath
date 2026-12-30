@@ -86,28 +86,25 @@ func (c *telegramClient) EditMessageText(ctx context.Context, messageID int64, t
 	return c.callAPI(ctx, "editMessageText", "editing message", params)
 }
 
+const (
+	maxSendResponseBytes   = 64 << 10
+	maxUpdateResponseBytes = 1 << 20
+)
+
+type apiRequest struct {
+	httpMethod string
+	endpoint   string
+	apiMethod  string
+	operation  string
+	body       []byte
+	limit      int64
+}
+
 // GetUpdates performs one 30-second long poll, advances lastUpdateID past every
 // returned update (including non-callback updates), and returns callback queries.
 func (c *telegramClient) GetUpdates(ctx context.Context) ([]*telegramCallbackQuery, error) {
 	// deliberate: HTTP request URL requires a string at the net/http boundary.
 	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?offset=%d&timeout=30", c.apiBase, string(c.botToken), c.lastUpdateID+1)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, errors.New("creating getUpdates request failed")
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, telegramTransportError("fetching updates", err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("telegram API error %d", resp.StatusCode)
-	}
 	var result struct {
 		OK     bool `json:"ok"`
 		Result []struct {
@@ -115,13 +112,19 @@ func (c *telegramClient) GetUpdates(ctx context.Context) ([]*telegramCallbackQue
 			CallbackQuery *telegramCallbackQuery `json:"callback_query"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
+	err := c.doJSON(ctx, apiRequest{
+		httpMethod: http.MethodGet,
+		endpoint:   endpoint,
+		apiMethod:  "getUpdates",
+		operation:  "fetching updates",
+		limit:      maxUpdateResponseBytes,
+	}, &result)
+	if err != nil {
+		return nil, err
 	}
 	if !result.OK {
 		return nil, errors.New("telegram API returned ok=false")
 	}
-
 	var callbacks []*telegramCallbackQuery
 	for _, update := range result.Result {
 		// Advance lastUpdateID for every update so non-callback updates are
@@ -144,36 +147,62 @@ func (c *telegramClient) callAPI(ctx context.Context, method, operation string, 
 	if err != nil {
 		return fmt.Errorf("marshaling %s params: %w", method, err)
 	}
-
 	// deliberate: HTTP request URL requires a string at the net/http boundary.
 	endpoint := fmt.Sprintf("%s/bot%s/%s", c.apiBase, string(c.botToken), method)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("creating %s request failed", method)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return telegramTransportError(operation, err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("telegram API error %d", resp.StatusCode)
-	}
 	var result struct {
 		OK bool `json:"ok"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
-		return fmt.Errorf("decoding %s response: %w", method, err)
+	err = c.doJSON(ctx, apiRequest{
+		httpMethod: http.MethodPost,
+		endpoint:   endpoint,
+		apiMethod:  method,
+		operation:  operation,
+		body:       body,
+		limit:      maxSendResponseBytes,
+	}, &result)
+	if err != nil {
+		return err
 	}
 	if !result.OK {
 		return errors.New("telegram API returned ok=false")
 	}
 	return nil
+}
+
+func (c *telegramClient) doJSON(ctx context.Context, spec apiRequest, dst any) error {
+	req, err := c.buildRequest(ctx, spec)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return telegramTransportError(spec.operation, err)
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("telegram API error %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, spec.limit)).Decode(dst); err != nil {
+		return fmt.Errorf("decoding %s response: %w", spec.apiMethod, err)
+	}
+	return nil
+}
+
+func (c *telegramClient) buildRequest(ctx context.Context, spec apiRequest) (*http.Request, error) {
+	var bodyReader io.Reader
+	if spec.body != nil {
+		bodyReader = bytes.NewReader(spec.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, spec.httpMethod, spec.endpoint, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("creating %s request failed", spec.apiMethod)
+	}
+	if spec.body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
 }
 
 func telegramTransportError(operation string, err error) error {

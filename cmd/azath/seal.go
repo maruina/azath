@@ -78,13 +78,9 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 		return errors.New("at least one endpoint is required (from config or --endpoint)")
 	}
 
-	targets := make([]string, len(endpoints))
-	for i, ep := range endpoints {
-		target, targetErr := config.EndpointTarget(ep)
-		if targetErr != nil {
-			return targetErr
-		}
-		targets[i] = target
+	targets, err := resolveSealTargets(endpoints)
+	if err != nil {
+		return err
 	}
 
 	rootCAs, err := resolveCAPool(clientCfg)
@@ -103,35 +99,14 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	defer crypto.ZeroOnReturn(&plaintext)
 
 	// Call Seal RPC, failing over across configured endpoints.
-	dialOpts := buildDialOptions(insecureDev, rootCAs)
-	var (
-		resp    *kms.Response
-		lastErr error
-	)
-	for _, target := range targets {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("seal canceled: %w", ctxErr)
-		}
-		conn, dialErr := grpc.NewClient(target, dialOpts...)
-		if dialErr != nil {
-			lastErr = fmt.Errorf("creating gRPC client: %w", dialErr)
-			continue
-		}
-		deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		resp, err = kms.NewKMSServiceClient(conn).Seal(deadlineCtx, &kms.Request{
-			NodeUuid: clientCfg.Device.UUID,
-			Data:     plaintext,
-		})
-		cancel()
-		_ = conn.Close()
-		if err == nil {
-			lastErr = nil
-			break
-		}
-		lastErr = fmt.Errorf("seal RPC failed: %w", err)
-	}
-	if lastErr != nil {
-		return lastErr
+	resp, err := sealAcrossEndpoints(ctx, sealRPCRequest{
+		targets:    targets,
+		deviceUUID: clientCfg.Device.UUID,
+		plaintext:  plaintext,
+		dialOpts:   buildDialOptions(insecureDev, rootCAs),
+	})
+	if err != nil {
+		return err
 	}
 
 	// Base64-encode the sealed response.
@@ -151,19 +126,55 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	return nil
 }
 
+type sealRPCRequest struct {
+	targets    []string
+	deviceUUID string
+	plaintext  []byte
+	dialOpts   []grpc.DialOption
+}
+
+func resolveSealTargets(endpoints []string) ([]string, error) {
+	targets := make([]string, len(endpoints))
+	for i, ep := range endpoints {
+		target, err := config.EndpointTarget(ep)
+		if err != nil {
+			return nil, err
+		}
+		targets[i] = target
+	}
+	return targets, nil
+}
+
+func sealAcrossEndpoints(ctx context.Context, req sealRPCRequest) (*kms.Response, error) {
+	var lastErr error
+	for _, target := range req.targets {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("seal canceled: %w", ctxErr)
+		}
+		conn, dialErr := grpc.NewClient(target, req.dialOpts...)
+		if dialErr != nil {
+			lastErr = fmt.Errorf("creating gRPC client: %w", dialErr)
+			continue
+		}
+		deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		resp, rpcErr := kms.NewKMSServiceClient(conn).Seal(deadlineCtx, &kms.Request{
+			NodeUuid: req.deviceUUID,
+			Data:     req.plaintext,
+		})
+		cancel()
+		_ = conn.Close()
+		if rpcErr == nil {
+			return resp, nil
+		}
+		lastErr = fmt.Errorf("seal RPC failed: %w", rpcErr)
+	}
+	return nil, lastErr
+}
+
 // readPlaintext reads the secret from stdin or interactively via terminal.
 func readPlaintext(prompt bool) ([]byte, error) {
 	if !prompt {
-		reader := io.LimitReader(os.Stdin, maxPlaintextSize+1)
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, fmt.Errorf("reading stdin: %w", err)
-		}
-		if len(data) > maxPlaintextSize {
-			crypto.Zero(data)
-			return nil, fmt.Errorf("stdin exceeds 1 MiB limit")
-		}
-		return data, nil
+		return readStdinPlaintext()
 	}
 
 	// Interactive prompt with echo disabled.
@@ -199,6 +210,18 @@ func readPlaintext(prompt bool) ([]byte, error) {
 	}
 
 	return first, nil
+}
+
+func readStdinPlaintext() ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxPlaintextSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading stdin: %w", err)
+	}
+	if len(data) > maxPlaintextSize {
+		crypto.Zero(data)
+		return nil, fmt.Errorf("stdin exceeds 1 MiB limit")
+	}
+	return data, nil
 }
 
 // buildDialOptions returns gRPC dial options based on security mode.

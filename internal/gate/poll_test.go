@@ -224,8 +224,8 @@ func TestLastPollAgeZeroGate(t *testing.T) {
 	}
 }
 
-func TestPollAdvancesOffsetPastNonCallbackUpdates(t *testing.T) {
-	t.Parallel()
+func newNonCallbackPollServer(t *testing.T) (string, func() []string) {
+	t.Helper()
 	var (
 		mu      sync.Mutex
 		offsets []string
@@ -239,31 +239,26 @@ func TestPollAdvancesOffsetPastNonCallbackUpdates(t *testing.T) {
 		offsets = append(offsets, r.URL.Query().Get("offset"))
 		call := len(offsets)
 		mu.Unlock()
+		var updates []map[string]any
 		if call == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok": true,
-				"result": []map[string]any{
-					{"update_id": 42, "message": map[string]any{"text": "hello"}},
-				},
-			})
-			return
+			updates = []map[string]any{{"update_id": 42, "message": map[string]any{"text": "hello"}}}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": []any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": updates})
 	}))
 	t.Cleanup(api.Close)
-
-	rec := &pollRecorder{}
-	newRecorderGate(t, api.URL, rec)
-
-	waitFor(t, 5*time.Second, func() bool {
+	return api.URL, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(offsets) >= 2
-	})
-	mu.Lock()
-	got := offsets[1]
-	mu.Unlock()
-	if got != "43" {
+		return append([]string(nil), offsets...)
+	}
+}
+
+func TestPollAdvancesOffsetPastNonCallbackUpdates(t *testing.T) {
+	t.Parallel()
+	apiURL, offsets := newNonCallbackPollServer(t)
+	newRecorderGate(t, apiURL, &pollRecorder{})
+	waitFor(t, 5*time.Second, func() bool { return len(offsets()) >= 2 })
+	if got := offsets()[1]; got != "43" {
 		t.Fatalf("second getUpdates offset = %q, want %q", got, "43")
 	}
 }
