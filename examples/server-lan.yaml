@@ -28,4 +28,4 @@ gate:
     authorized_user_id: "987654321"
     rate_limit: 5m
     approval_ttl: 10m
-    approval_cache_ttl: 2m          # 0 disables cache; default 2m
+    approval_cache_ttl: 2m          # must be positive; default 2m

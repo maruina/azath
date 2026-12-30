@@ -390,7 +390,7 @@ func mountSynologyShare(ctx context.Context, name string, plaintext []byte) erro
 func tryUnseal(ctx context.Context, endpoint string, deviceUUID string, sealedBytes []byte, perEndpointTimeout time.Duration, insecureDev bool, rootCAs *x509.CertPool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, perEndpointTimeout)
 	defer cancel()
-	target, err := endpointTarget(endpoint)
+	target, err := config.EndpointTarget(endpoint)
 	if err != nil {
 		return nil, err
 	}

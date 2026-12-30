@@ -450,3 +450,37 @@ func TestValidate_MultiError(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_GateTelegramDefaults(t *testing.T) {
+	t.Parallel()
+	cfg := validConfig()
+	cfg.Notifications.Telegram = nil
+	cfg.Gate.Telegram = &config.TelegramGateConfig{
+		BotTokenRef:      "op://vault/azath/bot-token",
+		ChatID:           "-100123456789",
+		AuthorizedUserID: "987654321",
+	}
+	vc, err := config.Validate(cfg)
+	if err != nil {
+		t.Fatalf("Validate returned error: %v", err)
+	}
+	if vc.TelegramRateLimit != 5*time.Minute {
+		t.Errorf("TelegramRateLimit = %v, want 5m", vc.TelegramRateLimit)
+	}
+	if vc.TelegramApprovalTTL != 10*time.Minute {
+		t.Errorf("TelegramApprovalTTL = %v, want 10m", vc.TelegramApprovalTTL)
+	}
+	if vc.TelegramApprovalCacheTTL != 2*time.Minute {
+		t.Errorf("TelegramApprovalCacheTTL = %v, want 2m", vc.TelegramApprovalCacheTTL)
+	}
+}
+
+func TestValidate_GateTelegramNonNumericChatID(t *testing.T) {
+	t.Parallel()
+	cfg := validConfig()
+	cfg.Gate.Telegram.ChatID = "not-a-number"
+	_, err := config.Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "numeric Telegram chat ID") {
+		t.Fatalf("Validate error = %v, want numeric Telegram chat ID error", err)
+	}
+}

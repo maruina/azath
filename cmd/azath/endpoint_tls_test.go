@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maruina/azath/internal/config"
 	"github.com/maruina/azath/internal/testutil"
 	kms "github.com/siderolabs/kms-client/api/kms"
 	"google.golang.org/grpc"
@@ -32,7 +33,7 @@ func TestEndpointTargetTLS(t *testing.T) {
 	defer https.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(https.Certificate())
-	target, err := endpointTarget(https.URL)
+	target, err := config.EndpointTarget(https.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

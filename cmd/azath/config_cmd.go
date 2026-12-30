@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/maruina/azath/internal/config"
 	"github.com/spf13/cobra"
@@ -59,8 +60,9 @@ func newConfigValidateCmd() *cobra.Command {
 				}
 			}
 
-			// If server config loading failed, check if this is a valid client config.
-			if clientCfg, clientErr := config.LoadClientConfig(path); clientErr == nil {
+			// If server config loading failed, check if this is a client config.
+			clientCfg, clientErr := config.LoadClientConfig(path)
+			if clientErr == nil {
 				if _, poolErr := resolveCAPool(clientCfg); poolErr != nil {
 					if jsonOutput {
 						_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
@@ -71,6 +73,18 @@ func newConfigValidateCmd() *cobra.Command {
 					return fmt.Errorf("config validation failed: %w", poolErr)
 				}
 				return printValid("client")
+			}
+
+			// If the file parsed as a client YAML schema and failed client
+			// validation, surface clientErr instead of the server unknown-field error.
+			if !strings.Contains(clientErr.Error(), "reading config:") && !strings.Contains(clientErr.Error(), "parsing config:") {
+				if jsonOutput {
+					_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+						"valid": false,
+						"error": clientErr.Error(),
+					})
+				}
+				return fmt.Errorf("config validation failed: %w", clientErr)
 			}
 
 			if jsonOutput {

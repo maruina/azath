@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -77,6 +78,15 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 		return errors.New("at least one endpoint is required (from config or --endpoint)")
 	}
 
+	targets := make([]string, len(endpoints))
+	for i, ep := range endpoints {
+		target, targetErr := config.EndpointTarget(ep)
+		if targetErr != nil {
+			return targetErr
+		}
+		targets[i] = target
+	}
+
 	rootCAs, err := resolveCAPool(clientCfg)
 	if err != nil {
 		return err
@@ -92,29 +102,36 @@ func runSeal(ctx context.Context, configPath string, endpoints []string, outPath
 	}
 	defer crypto.ZeroOnReturn(&plaintext)
 
-	// Build gRPC connection.
-	target, err := endpointTarget(endpoints[0])
-	if err != nil {
-		return err
-	}
+	// Call Seal RPC, failing over across configured endpoints.
 	dialOpts := buildDialOptions(insecureDev, rootCAs)
-	conn, err := grpc.NewClient(target, dialOpts...)
-	if err != nil {
-		return fmt.Errorf("creating gRPC client: %w", err)
+	var (
+		resp    *kms.Response
+		lastErr error
+	)
+	for _, target := range targets {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("seal canceled: %w", ctxErr)
+		}
+		conn, dialErr := grpc.NewClient(target, dialOpts...)
+		if dialErr != nil {
+			lastErr = fmt.Errorf("creating gRPC client: %w", dialErr)
+			continue
+		}
+		deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		resp, err = kms.NewKMSServiceClient(conn).Seal(deadlineCtx, &kms.Request{
+			NodeUuid: clientCfg.Device.UUID,
+			Data:     plaintext,
+		})
+		cancel()
+		_ = conn.Close()
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		lastErr = fmt.Errorf("seal RPC failed: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
-
-	// Call Seal RPC.
-	deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	client := kms.NewKMSServiceClient(conn)
-
-	resp, err := client.Seal(deadlineCtx, &kms.Request{
-		NodeUuid: clientCfg.Device.UUID,
-		Data:     plaintext,
-	})
-	if err != nil {
-		return fmt.Errorf("seal RPC failed: %w", err)
+	if lastErr != nil {
+		return lastErr
 	}
 
 	// Base64-encode the sealed response.
@@ -143,6 +160,7 @@ func readPlaintext(prompt bool) ([]byte, error) {
 			return nil, fmt.Errorf("reading stdin: %w", err)
 		}
 		if len(data) > maxPlaintextSize {
+			crypto.Zero(data)
 			return nil, fmt.Errorf("stdin exceeds 1 MiB limit")
 		}
 		return data, nil
@@ -168,7 +186,7 @@ func readPlaintext(prompt bool) ([]byte, error) {
 	}
 	fmt.Fprintln(os.Stderr)
 
-	if !constantTimeEqual(first, second) {
+	if subtle.ConstantTimeCompare(first, second) != 1 {
 		crypto.Zero(first)
 		crypto.Zero(second)
 		return nil, errors.New("passwords do not match")
@@ -181,18 +199,6 @@ func readPlaintext(prompt bool) ([]byte, error) {
 	}
 
 	return first, nil
-}
-
-// constantTimeEqual compares two byte slices in constant time.
-func constantTimeEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	var result byte
-	for i := range a {
-		result |= a[i] ^ b[i]
-	}
-	return result == 0
 }
 
 // buildDialOptions returns gRPC dial options based on security mode.
