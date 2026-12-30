@@ -12,7 +12,11 @@ for archive_name in azath_linux_amd64.tar.gz azath_linux_arm64.tar.gz; do
     printf 'missing release archive: %s\n' "$archive_path" >&2
     exit 1
   fi
-  actual_entries=$(tar -tzf "$archive_path" | sort)
+  if ! raw_entries=$(tar -tzf "$archive_path"); then
+    printf 'failed to read release archive: %s\n' "$archive_path" >&2
+    exit 1
+  fi
+  actual_entries=$(printf '%s\n' "$raw_entries" | sort)
   if [ "$actual_entries" != "$expected_entries" ]; then
     printf 'unexpected archive entries in %s\n' "$archive_path" >&2
     exit 1
@@ -25,7 +29,11 @@ if [ ! -f "$checksums_path" ]; then
   exit 1
 fi
 
-actual_checksums=$(awk '{print $2}' "$checksums_path" | sort)
+if ! raw_checksums=$(awk '{print $2}' "$checksums_path"); then
+  printf 'failed to read checksums file: %s\n' "$checksums_path" >&2
+  exit 1
+fi
+actual_checksums=$(printf '%s\n' "$raw_checksums" | sort)
 if [ "$actual_checksums" != "$expected_checksums" ]; then
   printf 'unexpected checksums entries in %s\n' "$checksums_path" >&2
   exit 1
