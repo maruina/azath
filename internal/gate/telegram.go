@@ -1,26 +1,16 @@
 package gate
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"uuid"
 
@@ -48,12 +38,6 @@ const announceSendTimeout = 10 * time.Second
 // callbackFeedbackTimeout bounds one callback answer or prompt-edit send.
 const callbackFeedbackTimeout = 10 * time.Second
 
-const (
-	maxCallbackAnswerRunes = 200
-	maxEditMessageRunes    = 4096
-	editOutcomeSeparator   = "\n\n"
-)
-
 // Option configures a TelegramGate.
 type Option func(*TelegramGate)
 
@@ -70,28 +54,38 @@ func WithDeviceNames(names map[string]string) Option {
 	return func(g *TelegramGate) { g.deviceNames = maps.Clone(names) }
 }
 
-// callbackData is the payload embedded in Telegram inline keyboard buttons.
-type callbackData struct {
-	DeviceUUID string `json:"uuid"`
-	Action     string `json:"action"` // "approve" or "deny"
-	Timestamp  int64  `json:"ts"`     // Unix nanoseconds; identifies one pending request
-	Token      string `json:"token"`  // HMAC signature to prevent tampering
+// WithPromptRateLimit sets the minimum interval between prompts for one device.
+// Zero disables the interval; concurrency and retained-state limits still apply.
+func WithPromptRateLimit(interval time.Duration) Option {
+	return func(g *TelegramGate) { g.promptInterval = interval }
 }
 
-// telegramCallbackQuery is the callback_query subset processed by the gate.
-type telegramCallbackQuery struct {
-	ID   string `json:"id"`
-	From struct {
-		ID int64 `json:"id"`
-	} `json:"from"`
-	Message struct {
-		MessageID int64  `json:"message_id"`
-		Text      string `json:"text"`
-		Chat      struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-	} `json:"message"`
-	Data string `json:"data"`
+// WithPollCallbacks sets observers for Telegram long-poll outcomes without
+// coupling the gate to a metrics library. onSuccess receives the completion
+// time of a successful getUpdates call; onFailure is called once per failed
+// poll attempt that the gate shutdown did not cancel. Either callback may be
+// nil.
+func WithPollCallbacks(onSuccess func(time.Time), onFailure func()) Option {
+	return func(g *TelegramGate) {
+		g.onPollSuccess = onSuccess
+		g.onPollFailure = onFailure
+	}
+}
+
+// withClock injects a deterministic clock for tests.
+func withClock(now func() time.Time) Option {
+	return func(g *TelegramGate) {
+		if now != nil {
+			g.nowFn = now
+		}
+	}
+}
+
+// withTransport injects a fake Telegram transport for deterministic tests.
+func withTransport(t telegramTransport) Option {
+	return func(g *TelegramGate) {
+		g.transport = t
+	}
 }
 
 // callbackQueryContext carries the Telegram fields needed for callback feedback.
@@ -99,16 +93,6 @@ type callbackQueryContext struct {
 	id          string
 	messageID   int64
 	messageText string
-}
-
-// callbackFeedback carries one best-effort answer and prompt edit.
-type callbackFeedback struct {
-	queryID         string
-	messageID       int64
-	messageText     string
-	answer          string
-	outcome         string
-	outcomeFallback string
 }
 
 type decisionKey struct {
@@ -129,6 +113,7 @@ type pendingRequest struct {
 	createdAt time.Time
 	done      chan struct{}
 	decision  Decision
+	sendErr   error
 	waiters   int
 	cancel    context.CancelFunc
 }
@@ -140,24 +125,6 @@ const (
 	maxConcurrentSends  = 8
 	maxTrackedDevices   = 1024
 )
-
-// WithPromptRateLimit sets the minimum interval between prompts for one device.
-// Zero disables the interval; concurrency and retained-state limits still apply.
-func WithPromptRateLimit(interval time.Duration) Option {
-	return func(g *TelegramGate) { g.promptInterval = interval }
-}
-
-// WithPollCallbacks sets observers for Telegram long-poll outcomes without
-// coupling the gate to a metrics library. onSuccess receives the completion
-// time of a successful getUpdates call; onFailure is called once per failed
-// poll attempt that the gate shutdown did not cancel. Either callback may be
-// nil.
-func WithPollCallbacks(onSuccess func(time.Time), onFailure func()) Option {
-	return func(g *TelegramGate) {
-		g.onPollSuccess = onSuccess
-		g.onPollFailure = onFailure
-	}
-}
 
 // approvedCacheEntry tracks an approved device with its expiry time.
 type approvedCacheEntry struct {
@@ -181,6 +148,8 @@ type TelegramGate struct {
 	hmacKey []byte // for signing callback data; zeroed on Close
 
 	httpClient *http.Client
+	transport  telegramTransport
+	nowFn      func() time.Time
 
 	// shutdown signals the polling goroutine to stop.
 	shutdown  context.CancelFunc
@@ -198,9 +167,6 @@ type TelegramGate struct {
 
 	onPollSuccess func(time.Time)
 	onPollFailure func()
-
-	// lastUpdateID tracks the highest update_id processed to avoid re-processing.
-	lastUpdateID int64
 
 	logger *slog.Logger
 
@@ -281,17 +247,21 @@ func NewTelegramGate(
 		httpClient: &http.Client{
 			Timeout: 40 * time.Second,
 		},
-		shutdown:      cancel,
-		sendCtx:       ctx,
-		logger:        logger,
-		apiBase:       telegramAPIBase,
-		constructedAt: time.Now(),
+		nowFn:    time.Now,
+		shutdown: cancel,
+		sendCtx:  ctx,
+		logger:   logger,
+		apiBase:  telegramAPIBase,
 	}
 
-	// Apply options before the polling goroutine starts so the first
-	// getUpdates call already uses the configured API base.
+	// Apply options before initializing transport and starting pollLoop so the
+	// first getUpdates call uses the configured API base, transport, and clock.
 	for _, opt := range opts {
 		opt(g)
+	}
+	g.constructedAt = g.now()
+	if g.transport == nil {
+		g.transport = newTelegramClient(g.apiBase, g.cfg.botToken, g.cfg.chatID, g.httpClient)
 	}
 
 	// Start the long-polling goroutine.
@@ -299,6 +269,13 @@ func NewTelegramGate(
 	go g.pollLoop(ctx)
 
 	return g, nil
+}
+
+func (g *TelegramGate) now() time.Time {
+	if g.nowFn != nil {
+		return g.nowFn()
+	}
+	return time.Now()
 }
 
 // LastPollAge returns the time since the last successful getUpdates poll, or
@@ -314,7 +291,7 @@ func (g *TelegramGate) LastPollAge() time.Duration {
 	if base.IsZero() {
 		return 0
 	}
-	return time.Since(base)
+	return g.now().Sub(base)
 }
 
 // Check waits for device approval, cancellation, or the approval deadline.
@@ -332,14 +309,14 @@ func (g *TelegramGate) Check(ctx context.Context, device Device) (Decision, erro
 }
 
 func (g *TelegramGate) waitForApproval(ctx context.Context, device Device) (Decision, error) {
-	uuid := device.UUID
+	deviceUUID := device.UUID
 
 	g.mu.Lock()
 	if g.closed || g.sendCtx == nil {
 		g.mu.Unlock()
 		return Denied, nil
 	}
-	now := time.Now()
+	now := g.now()
 	for id, entry := range g.approvedCache {
 		if !now.Before(entry.expiresAt) {
 			delete(g.approvedCache, id)
@@ -350,13 +327,13 @@ func (g *TelegramGate) waitForApproval(ctx context.Context, device Device) (Deci
 			delete(g.lastPrompt, id)
 		}
 	}
-	if _, ok := g.approvedCache[uuid]; ok && ctx.Err() == nil {
+	if _, ok := g.approvedCache[deviceUUID]; ok && ctx.Err() == nil {
 		g.mu.Unlock()
 		return Approved, nil
 	}
-	pending := g.pendingRequests[uuid]
+	pending := g.pendingRequests[deviceUUID]
 	if pending == nil {
-		if _, limited := g.lastPrompt[uuid]; limited || len(g.pendingRequests) >= maxPendingRequests || len(g.lastPrompt) >= maxTrackedDevices || len(g.approvedCache) >= maxTrackedDevices {
+		if _, limited := g.lastPrompt[deviceUUID]; limited || len(g.pendingRequests) >= maxPendingRequests || len(g.lastPrompt) >= maxTrackedDevices || len(g.approvedCache) >= maxTrackedDevices {
 			g.mu.Unlock()
 			return Denied, nil
 		}
@@ -368,8 +345,8 @@ func (g *TelegramGate) waitForApproval(ctx context.Context, device Device) (Deci
 		}
 		sendCtx, cancel := context.WithTimeout(g.sendCtx, g.cfg.approvalTTL)
 		pending = &pendingRequest{device: device, createdAt: now, done: make(chan struct{}), cancel: cancel}
-		g.pendingRequests[uuid] = pending
-		g.lastPrompt[uuid] = now
+		g.pendingRequests[deviceUUID] = pending
+		g.lastPrompt[deviceUUID] = now
 		g.wg.Add(1)
 		go g.runPending(sendCtx, pending)
 	}
@@ -390,15 +367,15 @@ func (g *TelegramGate) waitForApproval(ctx context.Context, device Device) (Deci
 	pending.waiters--
 	if pending.waiters == 0 {
 		g.finishPendingLocked(pending, Denied)
-		if ctx.Err() != nil {
-			delete(g.lastPrompt, uuid)
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Denied, fmt.Errorf("waiting for approval: %w", err)
 	}
 	if g.closed {
 		return Denied, nil
+	}
+	if pending.sendErr != nil {
+		return Denied, pending.sendErr
 	}
 	return pending.decision, nil
 }
@@ -449,6 +426,9 @@ func (g *TelegramGate) runPending(ctx context.Context, pending *pendingRequest) 
 		<-ctx.Done()
 	}
 	g.mu.Lock()
+	if err != nil && ctx.Err() == nil {
+		pending.sendErr = err
+	}
 	g.finishPendingLocked(pending, Denied)
 	g.mu.Unlock()
 }
@@ -457,7 +437,6 @@ func (g *TelegramGate) runPending(ctx context.Context, pending *pendingRequest) 
 func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, createdAt time.Time) error {
 	now := createdAt.UnixNano()
 
-	// Build callback data for approve button.
 	approveData := callbackData{
 		DeviceUUID: device.UUID,
 		Action:     "approve",
@@ -465,7 +444,6 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 	}
 	approveData.Token = g.signCallbackData(approveData)
 
-	// Build callback data for deny button.
 	denyData := callbackData{
 		DeviceUUID: device.UUID,
 		Action:     "deny",
@@ -473,7 +451,6 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 	}
 	denyData.Token = g.signCallbackData(denyData)
 
-	// Build message text.
 	text := fmt.Sprintf(
 		"🔐 Azath Unseal Request\n\n"+
 			"Server: %s\n"+
@@ -484,7 +461,6 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 		device.UUID[:8],
 	)
 
-	// Build inline keyboard JSON.
 	keyboard := map[string]any{
 		"inline_keyboard": [][]map[string]string{
 			{
@@ -500,79 +476,7 @@ func (g *TelegramGate) sendApprovalMessage(ctx context.Context, device Device, c
 		},
 	}
 
-	params := map[string]any{
-		"chat_id":      g.cfg.chatID,
-		"text":         text,
-		"reply_markup": keyboard,
-	}
-
-	return g.sendMessage(ctx, params)
-}
-
-// callTelegramAPI sends one Telegram Bot API request and checks the ok flag.
-// It bounds the response read to 64 KiB and redacts transport errors so the
-// bot token cannot leak into logs. Request bodies are never logged.
-func (g *TelegramGate) callTelegramAPI(ctx context.Context, method, operation string, params map[string]any) error {
-	body, err := json.Marshal(params)
-	if err != nil {
-		return fmt.Errorf("marshaling %s params: %w", method, err)
-	}
-
-	url := fmt.Sprintf("%s/bot%s/%s", g.apiBase, string(g.cfg.botToken), method)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("creating %s request failed", method)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := g.httpClient.Do(req)
-	if err != nil {
-		return telegramTransportError(operation, err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("telegram API error %d", resp.StatusCode)
-	}
-	var result struct {
-		OK bool `json:"ok"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
-		return fmt.Errorf("decoding %s response: %w", method, err)
-	}
-	if !result.OK {
-		return errors.New("telegram API returned ok=false")
-	}
-	return nil
-}
-
-// sendMessage sends one Telegram sendMessage request.
-func (g *TelegramGate) sendMessage(ctx context.Context, params map[string]any) error {
-	return g.callTelegramAPI(ctx, "sendMessage", "sending message", params)
-}
-
-// answerCallbackQuery answers one callback query.
-func (g *TelegramGate) answerCallbackQuery(ctx context.Context, callbackQueryID, text string) error {
-	params := map[string]any{
-		"callback_query_id": callbackQueryID,
-		"text":              text,
-	}
-	return g.callTelegramAPI(ctx, "answerCallbackQuery", "answering callback query", params)
-}
-
-// editMessageText edits one prompt message and removes its inline keyboard.
-func (g *TelegramGate) editMessageText(ctx context.Context, messageID int64, text string) error {
-	params := map[string]any{
-		"chat_id":    g.cfg.chatID,
-		"message_id": messageID,
-		"text":       text,
-		"reply_markup": map[string]any{
-			"inline_keyboard": [][]map[string]string{},
-		},
-	}
-	return g.callTelegramAPI(ctx, "editMessageText", "editing message", params)
+	return g.transport.SendMessage(ctx, text, keyboard)
 }
 
 // AnnounceStartup sends one best-effort startup message to the configured
@@ -610,15 +514,11 @@ func (g *TelegramGate) AnnounceStartup(version, keySource string, mlockAddrLocke
 	g.wg.Add(1)
 	g.mu.Unlock()
 
-	params := map[string]any{
-		"chat_id": g.cfg.chatID,
-		"text":    text,
-	}
 	go func() {
 		defer g.wg.Done()
 		defer cancel()
 		defer func() { <-g.sends }()
-		if err := g.sendMessage(sendCtx, params); err != nil {
+		if err := g.transport.SendMessage(sendCtx, text, nil); err != nil {
 			g.logger.Warn("gate: startup announcement failed", "error", err)
 		}
 	}()
@@ -635,7 +535,8 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 		default:
 		}
 
-		if err := g.getUpdates(ctx); err != nil {
+		callbacks, err := g.transport.GetUpdates(ctx)
+		if err != nil {
 			// Shutdown cancels the in-flight long poll; that is not a poll failure.
 			if ctx.Err() == nil {
 				g.recordPollFailure()
@@ -650,7 +551,10 @@ func (g *TelegramGate) pollLoop(ctx context.Context) {
 			}
 			continue
 		}
-		g.recordPollSuccess(time.Now())
+		for _, cb := range callbacks {
+			g.handleCallbackQuery(cb)
+		}
+		g.recordPollSuccess(g.now())
 
 		// Small delay between polls to avoid hammering the API.
 		select {
@@ -679,75 +583,16 @@ func (g *TelegramGate) recordPollFailure() {
 	}
 }
 
-// getUpdates fetches updates from Telegram and processes callbacks.
-func (g *TelegramGate) getUpdates(ctx context.Context) error {
-	// Build getUpdates URL with offset and timeout.
-	url := fmt.Sprintf("%s/bot%s/getUpdates?offset=%d&timeout=30", g.apiBase, string(g.cfg.botToken), g.lastUpdateID+1)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return errors.New("creating getUpdates request failed")
-	}
-
-	resp, err := g.httpClient.Do(req)
-	if err != nil {
-		return telegramTransportError("fetching updates", err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("telegram API error %d", resp.StatusCode)
-	}
-	var result struct {
-		OK     bool `json:"ok"`
-		Result []struct {
-			UpdateID      int64                  `json:"update_id"`
-			CallbackQuery *telegramCallbackQuery `json:"callback_query"`
-		} `json:"result"`
-	}
-
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return fmt.Errorf("decoding response: %w", err)
-	}
-
-	if !result.OK {
-		return errors.New("telegram API returned ok=false")
-	}
-
-	for _, update := range result.Result {
-		if update.CallbackQuery == nil {
-			continue
-		}
-
-		cb := update.CallbackQuery
-
-		// Update lastUpdateID to avoid re-processing.
-		if update.UpdateID > g.lastUpdateID {
-			g.lastUpdateID = update.UpdateID
-		}
-
-		g.handleCallbackQuery(cb)
-	}
-
-	return nil
-}
-
 // validateCallback checks that the callback is from the authorized user and chat.
 func (g *TelegramGate) validateCallback(cb *telegramCallbackQuery) bool {
-	// Check user ID.
 	if cb.From.ID != g.cfg.authorizedUserID {
 		return false
 	}
-
-	// Check chat ID. Callbacks carry the chat of the message the button was
-	// attached to; a missing chat fails closed (ID 0 never matches a valid
-	// configured chat).
+	// Callbacks carry the chat of the message the button was attached to;
+	// a missing chat fails closed (ID 0 never matches a valid configured chat).
 	if cb.Message.Chat.ID != g.cfg.chatIDInt {
 		return false
 	}
-
 	return true
 }
 
@@ -771,7 +616,7 @@ func (g *TelegramGate) handleCallbackQuery(cb *telegramCallbackQuery) {
 		})
 		return
 	}
-	now := time.Now()
+	now := g.now()
 	if g.callbackExpired(data, now) {
 		g.mu.RLock()
 		pending := g.pendingRequests[data.DeviceUUID]
@@ -794,7 +639,7 @@ func (g *TelegramGate) handleCallbackQuery(cb *telegramCallbackQuery) {
 // processCallback handles an approved or denied callback without callback
 // feedback fields, so direct callers still update gate state.
 func (g *TelegramGate) processCallback(data callbackData) {
-	g.applyCallback(data, callbackQueryContext{}, time.Now())
+	g.applyCallback(data, callbackQueryContext{}, g.now())
 }
 
 // applyCallback updates gate state under the mutex and launches best-effort
@@ -974,7 +819,7 @@ func (g *TelegramGate) prepareCallbackFeedbackLocked(feedback callbackFeedback) 
 			defer func() { <-g.sends }()
 			if hasAnswer {
 				ctx, cancel := context.WithTimeout(sendCtx, callbackFeedbackTimeout)
-				err := g.answerCallbackQuery(ctx, feedback.queryID, feedback.answer)
+				err := g.transport.AnswerCallbackQuery(ctx, feedback.queryID, feedback.answer)
 				cancel()
 				if err != nil {
 					g.logger.Warn("gate: callback answer failed", "error", err)
@@ -983,7 +828,7 @@ func (g *TelegramGate) prepareCallbackFeedbackLocked(feedback callbackFeedback) 
 			if hasEdit {
 				if text := buildEditedPromptText(feedback); text != "" {
 					ctx, cancel := context.WithTimeout(sendCtx, callbackFeedbackTimeout)
-					err := g.editMessageText(ctx, feedback.messageID, text)
+					err := g.transport.EditMessageText(ctx, feedback.messageID, text)
 					cancel()
 					if err != nil {
 						g.logger.Warn("gate: callback edit failed", "error", err)
@@ -996,136 +841,7 @@ func (g *TelegramGate) prepareCallbackFeedbackLocked(feedback callbackFeedback) 
 	}, true
 }
 
-func formatCallbackAnswer(label, name string) string {
-	if name != "" {
-		candidate := label + " · " + name
-		if utf8.RuneCountInString(candidate) <= maxCallbackAnswerRunes {
-			return candidate
-		}
-	}
-	return label
-}
-
-func callbackOutcomeTexts(prefix, name string) (string, string) {
-	if name == "" {
-		return prefix, prefix
-	}
-	return prefix + " · " + name, prefix
-}
-
-var callbackOutcomePrefixes = []string{
-	"Approved at ",
-	"Denied at ",
-	"Request no longer pending",
-	"Request expired",
-}
-
-func stripCallbackOutcomeSuffix(text string) string {
-	idx := strings.LastIndex(text, editOutcomeSeparator)
-	if idx < 0 {
-		return text
-	}
-	suffix := text[idx+len(editOutcomeSeparator):]
-	for _, prefix := range callbackOutcomePrefixes {
-		if strings.HasPrefix(suffix, prefix) {
-			return text[:idx]
-		}
-	}
-	return text
-}
-
-func buildEditedPromptText(feedback callbackFeedback) string {
-	if feedback.messageText == "" || feedback.outcome == "" {
-		return ""
-	}
-	base := stripCallbackOutcomeSuffix(feedback.messageText)
-	candidate := base + editOutcomeSeparator + feedback.outcome
-	if utf8.RuneCountInString(candidate) <= maxEditMessageRunes {
-		return candidate
-	}
-	if feedback.outcomeFallback != "" && feedback.outcomeFallback != feedback.outcome {
-		candidate = base + editOutcomeSeparator + feedback.outcomeFallback
-		if utf8.RuneCountInString(candidate) <= maxEditMessageRunes {
-			return candidate
-		}
-	}
-	return ""
-}
-
 func (g *TelegramGate) callbackExpired(data callbackData, now time.Time) bool {
 	created := time.Unix(0, data.Timestamp)
 	return created.After(now) || now.Sub(created) > g.cfg.approvalTTL
-}
-
-// signCallbackData creates an HMAC signature for callback data.
-func (g *TelegramGate) signCallbackData(data callbackData) string {
-	payload := fmt.Sprintf("%s:%s:%d", data.DeviceUUID, data.Action, data.Timestamp)
-	mac := hmac.New(sha256.New, g.hmacKey)
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
-}
-
-// encodeCallbackData uses 41 bytes (55 base64 characters), below Telegram's 64-byte limit.
-func (g *TelegramGate) encodeCallbackData(data callbackData) string {
-	id, err := uuid.Parse(data.DeviceUUID)
-	if err != nil {
-		return ""
-	}
-	raw := make([]byte, 41)
-	copy(raw, id[:])
-	_, _ = binary.Encode(raw[16:24], binary.BigEndian, data.Timestamp)
-	switch data.Action {
-	case "approve":
-		raw[24] = 1
-	case "deny":
-		raw[24] = 2
-	default:
-		return ""
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(data.Token)
-	if err != nil || len(signature) != 16 {
-		return ""
-	}
-	copy(raw[25:], signature)
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func (g *TelegramGate) decodeCallbackData(encoded string) (callbackData, error) {
-	var data callbackData
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil || len(raw) != 41 {
-		return data, errors.New("invalid callback")
-	}
-	var id uuid.UUID
-	copy(id[:], raw[:16])
-	data.DeviceUUID = id.String()
-	_, _ = binary.Decode(raw[16:24], binary.BigEndian, &data.Timestamp)
-	switch raw[24] {
-	case 1:
-		data.Action = "approve"
-	case 2:
-		data.Action = "deny"
-	default:
-		return data, errors.New("invalid action")
-	}
-	data.Token = base64.RawURLEncoding.EncodeToString(raw[25:])
-	if !hmac.Equal([]byte(data.Token), []byte(g.signCallbackData(data))) {
-		return data, errors.New("invalid signature")
-	}
-	return data, nil
-}
-
-func telegramTransportError(operation string, err error) error {
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		err = urlErr.Err
-	}
-	// deliberate: omit arbitrary transport text because it can contain credential-bearing URLs.
-	// Add allowlisted error categories if finer diagnostics are needed.
-	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("%s: %w", operation, context.Canceled)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
-	}
-	return fmt.Errorf("%s: transport failure", operation)
 }

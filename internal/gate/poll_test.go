@@ -223,3 +223,47 @@ func TestLastPollAgeZeroGate(t *testing.T) {
 		t.Errorf("zero gate LastPollAge = %v, want 0", age)
 	}
 }
+
+func TestPollAdvancesOffsetPastNonCallbackUpdates(t *testing.T) {
+	t.Parallel()
+	var (
+		mu      sync.Mutex
+		offsets []string
+	)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
+		mu.Lock()
+		offsets = append(offsets, r.URL.Query().Get("offset"))
+		call := len(offsets)
+		mu.Unlock()
+		if call == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"result": []map[string]any{
+					{"update_id": 42, "message": map[string]any{"text": "hello"}},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": []any{}})
+	}))
+	t.Cleanup(api.Close)
+
+	rec := &pollRecorder{}
+	newRecorderGate(t, api.URL, rec)
+
+	waitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(offsets) >= 2
+	})
+	mu.Lock()
+	got := offsets[1]
+	mu.Unlock()
+	if got != "43" {
+		t.Fatalf("second getUpdates offset = %q, want %q", got, "43")
+	}
+}
